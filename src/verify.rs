@@ -123,7 +123,7 @@ pub fn verify_corpus(
         outcome.checked += 1;
 
         // md_path must be "<zip_rel>.zip/<inner>" (explorer split_path).
-        let Some((zip_rel, inner)) = split_zip_path(&pub_.md_path) else {
+        let Some((zip_rel, inner)) = catalog::split_zip_path(&pub_.md_path) else {
             outcome.missing.push(Missing {
                 id: pub_.id.clone(),
                 reason: "md_path is not a '<zip>.zip/<inner>' path".to_string(),
@@ -202,13 +202,6 @@ pub fn verify_corpus(
         Verdict::NotReady
     };
     Ok(outcome)
-}
-
-/// Explorer `split_path` parity: `"<a>.zip/<b>"` → (`"<a>.zip"`, `"<b>"`).
-/// First `.zip/` occurrence wins (same as Python's `str.partition`).
-fn split_zip_path(md_path: &str) -> Option<(String, &str)> {
-    let (zip_base, inner) = md_path.split_once(".zip/")?;
-    Some((format!("{zip_base}.zip"), inner))
 }
 
 /// Locate the zip under the corpus root: raw path first, then the

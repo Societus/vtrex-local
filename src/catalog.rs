@@ -139,6 +139,15 @@ pub fn family_selected(families: &[String], family: &str) -> bool {
     families.is_empty() || families.iter().any(|f| f == family)
 }
 
+/// Explorer `vaultfs.split_path` parity: split a catalog `md_path` shaped
+/// `"<zip_rel>.zip/<inner>"` at the FIRST `.zip/` occurrence (same as
+/// Python's `str.partition`). Returns (`"<zip_rel>.zip"`, `"<inner>"`),
+/// or None when the separator is absent.
+pub(crate) fn split_zip_path(md_path: &str) -> Option<(String, &str)> {
+    let (zip_base, inner) = md_path.split_once(".zip/")?;
+    Some((format!("{zip_base}.zip"), inner))
+}
+
 /// Load errors.
 #[derive(Debug)]
 pub enum CatalogError {
