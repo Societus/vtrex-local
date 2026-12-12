@@ -10,8 +10,13 @@ use std::process::ExitCode;
 
 mod catalog;
 mod config;
+mod control;
+mod environment;
 mod extract;
+#[cfg(test)]
+mod fixtures;
 mod fts;
+mod massguard;
 mod mcp_server;
 mod verify;
 
@@ -110,6 +115,17 @@ fn serve_command() -> ExitCode {
         }
     };
     let addr = std::env::var("VTREX_LISTEN_ADDR").unwrap_or_else(|_| config.listen_addr());
+    let data_dir = match config::data_dir() {
+        Ok(dir) => dir,
+        Err(error) => {
+            eprintln!("vtrex: data dir resolution failed: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let state = control::AppState::new(config, data_dir, addr.clone());
+    // Spec §11: the catalog loads into RAM at startup. A failed load is a
+    // loud warning, not a serve failure — /api/status reports the truth.
+    state.load_catalog_startup();
     let runtime = match tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
@@ -120,13 +136,25 @@ fn serve_command() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    match runtime.block_on(mcp_server::serve(&addr)) {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(error) => {
-            eprintln!("vtrex: serve failed: {error}");
-            ExitCode::FAILURE
+    runtime.block_on(async move {
+        let listener = match tokio::net::TcpListener::bind(&addr).await {
+            Ok(listener) => listener,
+            Err(error) => {
+                eprintln!("vtrex: could not bind {addr}: {error}");
+                return ExitCode::FAILURE;
+            }
+        };
+        println!(
+            "vtrex: serving MCP at http://{addr}/mcp (stateless streamable-HTTP; no Mcp-Session-Id) + /healthz + /api/* control API"
+        );
+        match axum::serve(listener, control::app(state)).await {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("vtrex: serve failed: {error}");
+                ExitCode::FAILURE
+            }
         }
-    }
+    })
 }
 
 #[cfg(test)]

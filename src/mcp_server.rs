@@ -22,8 +22,6 @@
 use std::borrow::Cow;
 use std::sync::{Arc, OnceLock};
 
-use axum::routing::get;
-use axum::Json;
 use rmcp::service::RequestContext;
 use rmcp::transport::streamable_http_server::session::local::LocalSessionManager;
 use rmcp::transport::streamable_http_server::{StreamableHttpServerConfig, StreamableHttpService};
@@ -199,7 +197,7 @@ fn stateless_config() -> StreamableHttpServerConfig {
 
 /// Health payload for `GET /healthz`: information-light status (rev-1 §10 —
 /// no corpus content). Honest about the corpus not being loaded yet.
-fn health_payload() -> serde_json::Value {
+pub fn health_payload() -> serde_json::Value {
     serde_json::json!({
         "status": "ok",
         "server": SERVER_NAME,
@@ -214,28 +212,17 @@ fn health_payload() -> serde_json::Value {
     })
 }
 
-async fn healthz() -> Json<serde_json::Value> {
-    Json(health_payload())
-}
-
-/// Run the daemon's HTTP surface: `POST /mcp` (stateless streamable-HTTP
-/// MCP) and `GET /healthz`. `addr` is a `host:port` to bind (default
-/// `127.0.0.1:8420`, settable via `VTREX_LISTEN_ADDR` in main).
-pub async fn serve(addr: &str) -> Result<(), Box<dyn std::error::Error>> {
+/// The MCP surface only: stateless streamable-HTTP at `/mcp`. The live
+/// `/healthz` handler and the `/api/*` control API live in `control.rs`
+/// (card C2 step 6) so the whole app shares one `AppState`; the base
+/// `health_payload` above stays the starting point for the live handler.
+pub fn routes() -> axum::Router {
     let service = StreamableHttpService::new(
         || Ok(VtrexServer),
         Arc::new(LocalSessionManager::default()),
         stateless_config(),
     );
-    let app = axum::Router::new()
-        .route_service("/mcp", service)
-        .route("/healthz", get(healthz));
-    let listener = tokio::net::TcpListener::bind(addr).await?;
-    println!(
-        "vtrex: serving MCP at http://{addr}/mcp (stateless streamable-HTTP; no Mcp-Session-Id) + /healthz"
-    );
-    axum::serve(listener, app).await?;
-    Ok(())
+    axum::Router::new().route_service("/mcp", service)
 }
 
 #[cfg(test)]
