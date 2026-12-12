@@ -11,6 +11,7 @@ use std::process::ExitCode;
 mod catalog;
 mod config;
 mod extract;
+mod fts;
 mod mcp_server;
 mod verify;
 
