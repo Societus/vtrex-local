@@ -11,6 +11,7 @@ use std::process::ExitCode;
 mod catalog;
 mod config;
 mod mcp_server;
+mod verify;
 
 // The daemon's bind default lives in `config::McpConfig` (127.0.0.1:8420);
 // `VTREX_LISTEN_ADDR` (the C1 contract) overrides it for operators who set
