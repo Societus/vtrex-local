@@ -1,0 +1,22 @@
+{
+  "provenance": {
+    "captured_at": "2026-12-12T21:17:18Z",
+    "captured_by": "vtrex-local card C1 (kanban t_5db17ea1)",
+    "source": "https://vault.trex-arms.com/mcp",
+    "method": "JSON-RPC 2.0 over stateless streamable-HTTP (POST, Accept: application/json, text/event-stream; SSE response), no auth, no Mcp-Session-Id issued or required",
+    "note": "Verbatim 'result' of the upstream initialize handshake. Consumed by C1 step 3: local instructions adapt this text plus the local-mirror limitations required by desktop spec rev 4 section 6."
+  },
+  "result": {
+    "protocolVersion": "2025-06-18",
+    "capabilities": {
+      "tools": {
+        "listChanged": true
+      }
+    },
+    "serverInfo": {
+      "name": "T.Rex Arms Field Manual Vault",
+      "version": "1.0.0"
+    },
+    "instructions": "The T.Rex Arms Field Manual Vault is a free public library of about 6,500 military publications (US Army, Marine Corps, Navy, Air Force and joint field manuals, technical manuals, training circulars, histories and studies), current and superseded editions.\n\nTo answer a question from the manuals: search_vault for the publications and passages, then read_publication to read the passage in context before quoting it.  get_publication gives a publication's table of contents (pass a heading to read_publication as find), editions and download links; get_citations shows what it cites and what cites it.\n\nQuote the manuals' own words, name each source by its designation and title (e.g. \"FM 3-21.8, The Infantry Rifle Platoon and Squad\"), say when an edition is superseded, and link the Vault page each tool gives.  The text is converted from the PDFs: it keeps headings and tables, but not figures or diagrams, so for those point the reader to the PDF."
+  }
+}

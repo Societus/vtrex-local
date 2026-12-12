@@ -1,0 +1,163 @@
+{
+  "provenance": {
+    "captured_at": "2026-12-12T21:17:18Z",
+    "captured_by": "vtrex-local card C1 (kanban t_5db17ea1)",
+    "source": "https://vault.trex-arms.com/mcp",
+    "method": "JSON-RPC 2.0 over stateless streamable-HTTP (POST, Accept: application/json, text/event-stream; SSE response), no auth, no Mcp-Session-Id issued or required",
+    "protocol_version": "2025-06-18",
+    "spec_reference": "rev-1 spec 2026-12-12-fmv-mcp-go-spec.md section 7.2 (parity target); capture method per its section 2 evidence base (live initialize + tools/list probes)",
+    "note": "'tools' is the verbatim diff target for C1 acceptance: the local server's tools/list must match these field names and structure. The provenance wrapper is outside the diff target."
+  },
+  "tools": [
+    {
+      "name": "search_vault",
+      "title": "Search the Field Manual Vault",
+      "description": "Search the Vault's publications by words in their titles and full text, with optional filters.  Returns up to 10 publications a page, best first, each with its id, Vault link and the passage that matched.  Quote a phrase (\"close air support\") to keep its words together; a designation such as \"FM 3-21.8\" finds that publication.  Other editions of a publication are grouped under its best match.",
+      "inputSchema": {
+        "type": "object",
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "query": {
+            "description": "Words to search for.  Leave out to browse by filters alone.",
+            "type": "string",
+            "maxLength": 500
+          },
+          "scope": {
+            "description": "title: titles and designations only.  body: the text inside only.  Unset: both.",
+            "type": "string",
+            "enum": [
+              "title",
+              "body"
+            ]
+          },
+          "branch": {
+            "description": "The service.  One of: army, joint, usmc, navy, af.",
+            "type": "string"
+          },
+          "status": {
+            "description": "active: the current edition.  superseded: replaced by a later one.",
+            "type": "string",
+            "enum": [
+              "active",
+              "superseded"
+            ]
+          },
+          "pub_type": {
+            "description": "The publication type, as in its designation: FM, ATP, TC, TM, JP, MCRP, ...",
+            "type": "string"
+          },
+          "category": {
+            "description": "The library's top-level category.  One of: Doctrine & Field Manuals, Technical & Equipment Manuals, Histories & Studies, Standards, Tests & Policy, Training & Courses, Declassified & Intelligence.",
+            "type": "string"
+          },
+          "function": {
+            "description": "The subject area.  One of: sustainment, comms-signal, small-unit-tactics, fires, engineering, doctrine-philosophy, leadership-training, marksmanship-weapons, medical-tccc, recon-intel, aviation, cbrn, other, fieldcraft-survival.",
+            "type": "string"
+          },
+          "year_min": {
+            "description": "The earliest edition year.",
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "year_max": {
+            "description": "The latest edition year.",
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "page": {
+            "description": "The page of results, from 1.",
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 50
+          }
+        }
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "get_publication",
+      "title": "Get a publication",
+      "description": "One publication's details: designation, title, edition, status, proponent, purpose, its other editions, its table of contents with page numbers, and links to its Vault page, PDF and EPUB.",
+      "inputSchema": {
+        "type": "object",
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "id": {
+            "type": "string",
+            "maxLength": 200,
+            "description": "The publication's id, from search_vault."
+          }
+        },
+        "required": [
+          "id"
+        ]
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "read_publication",
+      "title": "Read a publication",
+      "description": "Read up to about 12,000 characters of a publication, as Markdown with its headings and tables: a section by its heading (find), words in the text (find), or on from a character offset (start), so you can quote it in context.  A heading reads its section, subsections included, up to the next heading at its level; words that name no heading go to the first place they appear in a row, skipping contents pages, else to the passage with the most of them.  Each answer says where to continue reading and where find's other matches are.  The few publications without Markdown are read as text extracted from the PDF.",
+      "inputSchema": {
+        "type": "object",
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "id": {
+            "type": "string",
+            "maxLength": 200,
+            "description": "The publication's id, from search_vault."
+          },
+          "find": {
+            "description": "A heading (from get_publication's contents, or one seen in an earlier answer), or words to find.",
+            "type": "string",
+            "maxLength": 300
+          },
+          "start": {
+            "description": "A character offset to read from: a previous answer's \"continue\" offset or one of find's other matches.  Ignored when find is given.",
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          }
+        },
+        "required": [
+          "id"
+        ]
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "get_citations",
+      "title": "Get a publication's citations",
+      "description": "The publications one publication cites (with how often, and whether the Vault holds them) and the Vault's publications that cite it.  Use it to follow a topic across manuals, or to find what replaced or builds on a publication.",
+      "inputSchema": {
+        "type": "object",
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "id": {
+            "type": "string",
+            "maxLength": 200,
+            "description": "The publication's id, from search_vault."
+          }
+        },
+        "required": [
+          "id"
+        ]
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "openWorldHint": false
+      }
+    }
+  ]
+}
