@@ -8,12 +8,13 @@
 
 use std::process::ExitCode;
 
+mod config;
 mod mcp_server;
 
-/// Default bind for `serve` (card C1 step 3): loopback-only, overridable via
-/// `VTREX_LISTEN_ADDR` (a tailnet bind is a later card; when it lands, the
-/// rmcp `allowed_hosts` allowlist must be extended in the same change).
-const DEFAULT_LISTEN_ADDR: &str = "127.0.0.1:8420";
+// The daemon's bind default lives in `config::McpConfig` (127.0.0.1:8420);
+// `VTREX_LISTEN_ADDR` (the C1 contract) overrides it for operators who set
+// the env var. When the tailnet-bind card lands, the rmcp `allowed_hosts`
+// allowlist must be extended in the same change.
 
 /// The subcommands from the spec §4 table. `serve` is the default when no
 /// subcommand is given.
@@ -92,11 +93,19 @@ fn main() -> ExitCode {
     }
 }
 
-/// `serve` (C1): stateless streamable-HTTP MCP server + `/healthz`, on
-/// `VTREX_LISTEN_ADDR` or the loopback default `127.0.0.1:8420`.
+/// `serve`: config from the data dir (C2 step 1), then the stateless
+/// streamable-HTTP MCP server + `/healthz` on the resolved bind. The C2
+/// control API mounts onto the same router in step 6. `VTREX_LISTEN_ADDR`
+/// (the C1 contract) overrides the configured bind for operators who set it.
 fn serve_command() -> ExitCode {
-    let addr =
-        std::env::var("VTREX_LISTEN_ADDR").unwrap_or_else(|_| DEFAULT_LISTEN_ADDR.to_string());
+    let config = match config::load() {
+        Ok(config) => config,
+        Err(error) => {
+            eprintln!("vtrex: config load failed: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let addr = std::env::var("VTREX_LISTEN_ADDR").unwrap_or_else(|_| config.listen_addr());
     let runtime = match tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
