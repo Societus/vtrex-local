@@ -8,6 +8,7 @@
 
 use std::process::ExitCode;
 
+mod catalog;
 mod config;
 mod mcp_server;
 
