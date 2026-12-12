@@ -8,6 +8,13 @@
 
 use std::process::ExitCode;
 
+mod mcp_server;
+
+/// Default bind for `serve` (card C1 step 3): loopback-only, overridable via
+/// `VTREX_LISTEN_ADDR` (a tailnet bind is a later card; when it lands, the
+/// rmcp `allowed_hosts` allowlist must be extended in the same change).
+const DEFAULT_LISTEN_ADDR: &str = "127.0.0.1:8420";
+
 /// The subcommands from the spec §4 table. `serve` is the default when no
 /// subcommand is given.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -71,14 +78,39 @@ fn resolve(args: &[String]) -> Result<Command, String> {
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match resolve(&args) {
+        Ok(Command::Serve) => serve_command(),
         Ok(command) => {
-            // C0 stub: every surface prints "not implemented" and exits 0.
+            // C0 stub: every non-serve surface prints "not implemented" and exits 0.
             println!("vtrex {}: not implemented", command.name());
             ExitCode::SUCCESS
         }
         Err(message) => {
             eprintln!("vtrex: {message}");
             eprintln!("{USAGE}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// `serve` (C1): stateless streamable-HTTP MCP server + `/healthz`, on
+/// `VTREX_LISTEN_ADDR` or the loopback default `127.0.0.1:8420`.
+fn serve_command() -> ExitCode {
+    let addr =
+        std::env::var("VTREX_LISTEN_ADDR").unwrap_or_else(|_| DEFAULT_LISTEN_ADDR.to_string());
+    let runtime = match tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(runtime) => runtime,
+        Err(error) => {
+            eprintln!("vtrex: failed to build tokio runtime: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    match runtime.block_on(mcp_server::serve(&addr)) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("vtrex: serve failed: {error}");
             ExitCode::FAILURE
         }
     }

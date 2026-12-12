@@ -20,3 +20,9 @@ repository = "https://base.societus.club/societus/vtrex-local"
 # at C0; egui/eframe lands behind it in a later card (spec §4). CI builds both
 # variants: default (headless) and --features gui.
 gui = []
+
+[dependencies]
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"] }
+rmcp = { version = "3", default-features = false, features = ["server", "transport-streamable-http-server"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "net", "io-util", "time"] }
