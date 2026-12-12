@@ -1,0 +1,8 @@
+# Chain progress log + gate scratch (append-only evidence; gitignored by design)
+.chain/
+
+# Build artifacts
+target/
+
+# Commit-message scratch file (fleet convention: git commit -F)
+.git-commit-message.tmp

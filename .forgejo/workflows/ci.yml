@@ -1,0 +1,49 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  ci:
+    name: fmt / clippy / test / build (headless + gui)
+    runs-on: landhunter
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      # v13.2.x runners cannot resolve local composite actions — the toolchain
+      # check is inlined (same shape as the proven monopsony ci.yml on this
+      # runner). The landhunter image bakes rust stable + clippy + rustfmt +
+      # both musl targets.
+      - name: Verify baked toolchain
+        run: |
+          command -v cargo >/dev/null || { echo "FATAL: cargo missing from runner image"; exit 1; }
+          cargo --version && rustc --version
+      - name: Cache cargo registry & target
+        uses: actions/cache@v4
+        continue-on-error: true
+        with:
+          path: |
+            /root/.cargo/registry
+            target
+          key: ${{ runner.os }}-cargo-${{ hashFiles('Cargo.lock') }}
+      - name: Format check
+        run: cargo fmt --all --check
+      - name: Clippy (all targets)
+        run: cargo clippy --all-targets -- -D warnings
+      - name: Test
+        run: cargo test --all
+      - name: Build (headless, default features)
+        run: cargo build --release
+      # C0 note: `gui` is an empty placeholder feature, so this build needs no
+      # GL/X11 dev libs. NOTE for the GUI card: the shared landhunter image
+      # (alpine 3.21) does NOT ship X11/GL dev packages; when egui/eframe
+      # lands behind `gui`, add an inline `apk add` step for them here.
+      # Do NOT rebuild the shared image.
+      - name: Build (gui feature)
+        run: cargo build --release --features gui

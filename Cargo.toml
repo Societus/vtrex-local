@@ -1,0 +1,22 @@
+[package]
+name = "vtrex"
+version = "0.1.0"
+edition = "2021"
+description = "Field Manual Vault — local corpus daemon with an MCP server and CLI/TUI/GUI management surfaces"
+repository = "https://base.societus.club/societus/vtrex-local"
+
+# Binary target: default layout — src/main.rs inherits the package name (vtrex);
+# no explicit [[bin]] section needed.
+
+# Dependencies: allowlist only (card constraint 2). C0 is intentionally
+# dependency-free; deps land with the cards that need them:
+#   MCP SDK: rmcp >=1.4.0 (RUSTSEC-2026-0189 DNS-rebinding fix) or
+#   modelcontextprotocol/rust-sdk · ratatui + crossterm · rusqlite (bundled,
+#   fts5) · serde + toml · one HTTP client (reqwest | ureq) · open ·
+#   eframe/egui behind the `gui` feature below.
+
+[features]
+# Headless builds (serve/tui/CLI/one-shots) never need this. Empty placeholder
+# at C0; egui/eframe lands behind it in a later card (spec §4). CI builds both
+# variants: default (headless) and --features gui.
+gui = []

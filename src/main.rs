@@ -1,0 +1,129 @@
+//! `vtrex` — Field Manual Vault: local corpus daemon with an MCP server and
+//! CLI/TUI/GUI management surfaces.
+//!
+//! Spec: ~/.hermes/plans/2026-12-12-fmv-desktop-rust-spec.md (rev 4).
+//! Card C0 (M0a) bootstrap: subcommand dispatch only. Every surface is a stub
+//! that prints "not implemented" and exits 0; real behavior lands in later
+//! cards (M1+).
+
+use std::process::ExitCode;
+
+/// The subcommands from the spec §4 table. `serve` is the default when no
+/// subcommand is given.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Command {
+    Serve,
+    Tui,
+    Gui,
+    Status,
+    Config,
+    Verify,
+    Extract,
+    BuildIndex,
+    InstallService,
+}
+
+impl Command {
+    /// Map a subcommand name to its variant. Unknown names yield `None`.
+    fn parse(name: &str) -> Option<Self> {
+        match name {
+            "serve" => Some(Self::Serve),
+            "tui" => Some(Self::Tui),
+            "gui" => Some(Self::Gui),
+            "status" => Some(Self::Status),
+            "config" => Some(Self::Config),
+            "verify" => Some(Self::Verify),
+            "extract" => Some(Self::Extract),
+            "build-index" => Some(Self::BuildIndex),
+            "install-service" => Some(Self::InstallService),
+            _ => None,
+        }
+    }
+
+    /// Canonical subcommand name (stub output, usage text, tests).
+    fn name(self) -> &'static str {
+        match self {
+            Self::Serve => "serve",
+            Self::Tui => "tui",
+            Self::Gui => "gui",
+            Self::Status => "status",
+            Self::Config => "config",
+            Self::Verify => "verify",
+            Self::Extract => "extract",
+            Self::BuildIndex => "build-index",
+            Self::InstallService => "install-service",
+        }
+    }
+}
+
+const USAGE: &str =
+    "usage: vtrex [serve|tui|gui|status|config|verify|extract|build-index|install-service]";
+
+/// Resolve argv (excluding argv[0]) to a command. With no arguments the
+/// default surface is `serve`. Unknown subcommands are an error.
+fn resolve(args: &[String]) -> Result<Command, String> {
+    match args.first() {
+        None => Ok(Command::Serve),
+        Some(name) => Command::parse(name).ok_or_else(|| format!("unknown subcommand: {name}")),
+    }
+}
+
+fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    match resolve(&args) {
+        Ok(command) => {
+            // C0 stub: every surface prints "not implemented" and exits 0.
+            println!("vtrex {}: not implemented", command.name());
+            ExitCode::SUCCESS
+        }
+        Err(message) => {
+            eprintln!("vtrex: {message}");
+            eprintln!("{USAGE}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_every_known_subcommand() {
+        let expected = [
+            ("serve", Command::Serve),
+            ("tui", Command::Tui),
+            ("gui", Command::Gui),
+            ("status", Command::Status),
+            ("config", Command::Config),
+            ("verify", Command::Verify),
+            ("extract", Command::Extract),
+            ("build-index", Command::BuildIndex),
+            ("install-service", Command::InstallService),
+        ];
+        for (name, command) in expected {
+            assert_eq!(Command::parse(name), Some(command), "{name}");
+            assert_eq!(command.name(), name, "name round-trip");
+        }
+    }
+
+    #[test]
+    fn unknown_subcommands_are_rejected() {
+        assert_eq!(Command::parse("frobnicate"), None);
+        assert_eq!(Command::parse(""), None);
+        assert_eq!(Command::parse("Serve"), None); // case-sensitive
+    }
+
+    #[test]
+    fn no_arguments_defaults_to_serve() {
+        assert_eq!(resolve(&[]), Ok(Command::Serve));
+    }
+
+    #[test]
+    fn resolve_passes_through_known_and_rejects_unknown() {
+        let args = vec!["build-index".to_string()];
+        assert_eq!(resolve(&args), Ok(Command::BuildIndex));
+        let args = vec!["nope".to_string()];
+        assert!(resolve(&args).is_err());
+    }
+}
