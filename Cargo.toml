@@ -17,6 +17,10 @@ repository = "https://base.societus.club/societus/vtrex-local"
 #       reservation), used ONLY by src/bin/parity_harness.rs for the
 #       card-permitted upstream/local-daemon calls; the daemon never
 #       imports it.
+#   C4: scope widened (card comment 334) — src/cli.rs's `vtrex status`
+#       CLI client path uses it for the card-mandated GET /api/status
+#       call (spec §4: every management surface is a thin client of
+#       /api/*). The daemon's serve path still never executes it.
 #   Still to come on allowlist: ratatui + crossterm (TUI), open;
 #       eframe/egui behind the `gui` feature below.
 
