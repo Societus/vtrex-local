@@ -332,12 +332,16 @@ fn search_vault(
         .map(|(idx, _)| idx)
         .collect();
 
-    // Match set: fts5 (query given) or catalog order (browse). A query
-    // with nothing word-shaped in it (punctuation only) browses.
-    let expression = query.as_deref().and_then(build_match);
-    let ranked: Vec<usize> = match expression {
+    // Match set: fts5 (query given) or catalog order (browse).
+    let ranked: Vec<usize> = match query.as_deref() {
         None => browse_order(catalog, &filtered),
-        Some(expression) => {
+        Some(q) => {
+            let Some(expression) = build_match(q) else {
+                // A query with nothing searchable in it (punctuation only)
+                // matches nothing — an honest empty result, never a browse
+                // of the whole catalog dressed up as a match.
+                return Outcome::Text("No publications match.".to_string());
+            };
             let db_path = state.data_dir_path().join("index").join("fts5.db");
             if !db_path.is_file() {
                 return Outcome::Text(
@@ -536,11 +540,20 @@ fn build_match(query: &str) -> Option<String> {
     }
 }
 
+/// Push one bare word as a quoted FTS5 token. Words with no ASCII
+/// alphanumerics (bare "&", "-", em dashes) are DROPPED: quoting them
+/// would build an empty phrase whose AND collapses the whole query to no
+/// matches (verified against the tokenizer 2026-12-13). Quoted phrases
+/// keep every character — the user's explicit grouping wins.
 fn push_word(parts: &mut Vec<String>, word: &str) {
     let cleaned: String = word.chars().filter(|c| *c != '"').collect();
-    if !cleaned.is_empty() {
-        parts.push(format!("\"{cleaned}\""));
+    if cleaned.is_empty() {
+        return;
     }
+    if !cleaned.chars().any(|c| c.is_ascii_alphanumeric()) {
+        return;
+    }
+    parts.push(format!("\"{cleaned}\""));
 }
 
 /// Designation-shaped query ("FM 3-21.8", "NAVEDTRA 14027", "JP 3-09.3").
@@ -1346,5 +1359,255 @@ impl CharMap {
         self.0.get(ch).copied().unwrap_or_else(|| {
             self.0.last().copied().unwrap_or(0) + usize::from(!self.0.is_empty())
         })
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Step 2 (glyph artifact) + step 5 (offline suite) tests — synthetic
+// fixtures only (card constraint 4); fully offline (constraint 5).
+// ---------------------------------------------------------------------------
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config;
+    use sha2::{Digest, Sha256};
+    use std::io::Write;
+
+    /// Unique-per-test temp dir (parallel-safe; cleaned at test end).
+    fn tempdir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "vtrex-c3-tools-{name}-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("tempdir create");
+        dir
+    }
+
+    fn cleanup(dir: &Path) {
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    fn sha256_hex(bytes: &[u8]) -> String {
+        let digest = Sha256::digest(bytes);
+        digest.iter().map(|b| format!("{b:02x}")).collect()
+    }
+
+    /// One synthetic publication for the offline tool tests.
+    struct FakePub {
+        id: &'static str,
+        designation: &'static str,
+        title: &'static str,
+        body: &'static str,
+    }
+
+    const HEADER: &str = "id,designation,title,edition_date,status,collection,branch,pub_type,family,group,pdf_path,epub_path,md_path,sha256_pdf,sha256_epub,sha256_md";
+
+    /// Build a synthetic corpus (index.csv + MD zips), extract it, build
+    /// the fts5 index, and hand back an AppState wired to it.
+    fn tool_env(root: &Path, pubs: &[FakePub]) -> AppState {
+        let corpus = root.join("corpus");
+        let data_dir = root.join("data");
+        std::fs::create_dir_all(corpus.join("MD").join("glyph")).expect("MD dir");
+        std::fs::create_dir_all(&data_dir).expect("data dir");
+
+        let mut rows: Vec<String> = Vec::new();
+        for pub_ in pubs {
+            let zip_rel = format!("MD/glyph/{}.zip", pub_.id);
+            let file = std::fs::File::create(corpus.join(&zip_rel)).expect("zip create");
+            let mut writer = zip::ZipWriter::new(file);
+            let options = zip::write::FileOptions::<()>::default()
+                .compression_method(zip::CompressionMethod::Deflated);
+            writer
+                .start_file(format!("{}.md", pub_.id), options)
+                .expect("start_file");
+            writer.write_all(pub_.body.as_bytes()).expect("write body");
+            writer.finish().expect("finish zip");
+            let sha = sha256_hex(pub_.body.as_bytes());
+            rows.push(format!(
+                "{},{},{},2020-01-01,active,glyph,army,FM,glyph,G,,,{}/{id}.md,,,{sha}",
+                pub_.id,
+                pub_.designation,
+                pub_.title,
+                zip_rel,
+                id = pub_.id,
+                sha = sha
+            ));
+        }
+        let mut csv = String::from(HEADER);
+        csv.push('\n');
+        for row in rows {
+            csv.push_str(&row);
+            csv.push('\n');
+        }
+        std::fs::write(corpus.join("index.csv"), csv).expect("index.csv");
+
+        let catalog = catalog::load(&corpus).expect("catalog load");
+        assert_eq!(catalog.pubs.len(), pubs.len(), "every fake pub loaded");
+        crate::extract::extract(&corpus, &data_dir, &catalog, &[], |_, _| {}).expect("extract");
+        fts::build(&data_dir, &catalog, &[], |_, _| {}).expect("fts build");
+
+        AppState::new(
+            config::Config {
+                corpus_path: corpus.display().to_string(),
+                ..config::Config::default()
+            },
+            data_dir,
+            "127.0.0.1:0".to_string(),
+        )
+    }
+
+    /// Run one tool call and pull the single text block out (upstream's
+    /// shape). Panics on an `isError` answer — the offline suite never
+    /// expects tool errors except where a test asks for one.
+    fn call(state: &AppState, tool: &str, arguments: serde_json::Value) -> String {
+        let runtime = tokio::runtime::Runtime::new().expect("runtime");
+        let result = runtime
+            .block_on(call_tool(state, tool, arguments.as_object()))
+            .clone();
+        assert_ne!(
+            result.is_error,
+            Some(true),
+            "{tool} returned an error answer"
+        );
+        let mut text = String::new();
+        for block in &result.content {
+            if let Some(content) = block.as_text() {
+                text.push_str(&content.text);
+            }
+        }
+        text
+    }
+
+    // -- glyph artifact policy (step 2) --------------------------------------
+
+    const GLYPH_ALPHA: FakePub = FakePub {
+        id: "pub_alpha",
+        designation: "FM 7-0",
+        title: "Alpha With A Glyph Artifact",
+        // No stray digit-1 anywhere in alpha (heading says "Chapter One")
+        // so the bare "1 & 3" AND-query tests exactly the artifact.
+        body: "---\nid: pub_alpha\n---\n\n# Chapter One\n\nThe platoon advances at first light. Phase row: l&3 in the source text layer (digit one rendered as lowercase L).\n",
+    };
+    const GLYPH_BETA: FakePub = FakePub {
+        id: "pub_beta",
+        designation: "FM 7-1",
+        title: "Beta With Clean Digits",
+        body: "---\nid: pub_beta\n---\n\n# Chapter 1\n\nSection 1 & 3 covers the clean digits case without artifacts.\n",
+    };
+
+    #[test]
+    fn glyph_lookalikes_are_never_conflated_in_either_direction() {
+        let root = tempdir("conflate");
+        let state = tool_env(&root, &[GLYPH_ALPHA, GLYPH_BETA]);
+
+        // A legitimate l reaches the legitimate word...
+        let hits = call(
+            &state,
+            "search_vault",
+            serde_json::json!({"query": "platoon"}),
+        );
+        assert!(hits.contains("pub_alpha"), "{hits}");
+        assert!(!hits.contains("pub_beta"), "{hits}");
+
+        // ...and a query with the digit-1 substituted for it does NOT
+        // reach that word (no blanket l->1 substitution, ever).
+        let hits = call(
+            &state,
+            "search_vault",
+            serde_json::json!({"query": "plat10on"}),
+        );
+        assert_eq!(hits, "No publications match.", "{hits}");
+
+        // The artifact form is searchable in its own shape only.
+        let hits = call(&state, "search_vault", serde_json::json!({"query": "l&3"}));
+        assert!(hits.contains("pub_alpha"), "{hits}");
+        assert!(!hits.contains("pub_beta"), "{hits}");
+
+        // A clean "1 & 3" query matches the clean-digits publication and
+        // NOT the artifact one — the limitation is real, not paper.
+        // (Bare words AND together; the quoted phrase demands adjacency.)
+        let hits = call(
+            &state,
+            "search_vault",
+            serde_json::json!({"query": "1 & 3"}),
+        );
+        assert!(hits.contains("pub_beta"), "{hits}");
+        assert!(!hits.contains("pub_alpha"), "{hits}");
+        let hits = call(
+            &state,
+            "search_vault",
+            serde_json::json!({"query": "\"1 & 3\""}),
+        );
+        assert!(hits.contains("pub_beta"), "{hits}");
+        assert!(!hits.contains("pub_alpha"), "{hits}");
+        // The artifact stays searchable as a phrase too.
+        let hits = call(
+            &state,
+            "search_vault",
+            serde_json::json!({"query": "\"l&3\""}),
+        );
+        assert!(hits.contains("pub_alpha"), "{hits}");
+        assert!(!hits.contains("pub_beta"), "{hits}");
+
+        cleanup(&root);
+    }
+
+    #[test]
+    fn read_publication_never_rewrites_corpus_text() {
+        let root = tempdir("verbatim");
+        let state = tool_env(&root, &[GLYPH_ALPHA]);
+
+        let text = call(
+            &state,
+            "read_publication",
+            serde_json::json!({"id": "pub_alpha"}),
+        );
+        assert!(
+            text.contains("The platoon advances at first light."),
+            "verbatim sentence missing: {text}"
+        );
+        assert!(text.contains("l&3"), "artifact form missing: {text}");
+        assert!(!text.contains("plat10on"), "substitution leaked in: {text}");
+        assert!(!text.contains("platl00n"), "substitution leaked in: {text}");
+        assert!(!text.contains("Phase row: 1&3"), "digits invented: {text}");
+
+        // get_publication carries the designation digits untouched too.
+        let detail = call(
+            &state,
+            "get_publication",
+            serde_json::json!({"id": "pub_alpha"}),
+        );
+        assert!(detail.contains("FM 7-0"), "{detail}");
+
+        cleanup(&root);
+    }
+
+    #[test]
+    fn match_builder_keeps_lookalikes_and_drops_punctuation_words() {
+        assert_eq!(build_match("platoon").as_deref(), Some("\"platoon\""));
+        assert_eq!(build_match("plat10on").as_deref(), Some("\"plat10on\""));
+        // Bare punctuation words are dropped (an empty phrase would AND
+        // the whole query to nothing); alphanumeric words survive.
+        assert_eq!(build_match("1 & 3").as_deref(), Some("\"1\" AND \"3\""));
+        // Quoted phrases keep every character — explicit grouping wins.
+        assert_eq!(build_match("\"l&3\"").as_deref(), Some("\"l&3\""));
+        // Punctuation-only queries build nothing at all.
+        assert_eq!(build_match("???"), None);
+        assert_eq!(build_match("&"), None);
+        // Whitespace normalization never touches characters.
+        assert_eq!(normalize_space("l  1"), "l 1");
+    }
+
+    #[test]
+    fn punctuation_only_queries_match_nothing_not_everything() {
+        let root = tempdir("punct");
+        let state = tool_env(&root, &[GLYPH_ALPHA, GLYPH_BETA]);
+        for query in ["???", "&", "-"] {
+            let hits = call(&state, "search_vault", serde_json::json!({"query": query}));
+            assert_eq!(hits, "No publications match.", "query {query:?}: {hits}");
+        }
+        cleanup(&root);
     }
 }
