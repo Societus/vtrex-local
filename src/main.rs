@@ -6,7 +6,9 @@
 //! the two CLI surfaces: `status` (cli::status_command — thin client of
 //! the daemon's GET /api/status, single source of truth) and `config`
 //! (cli::config_command — masked get/set round-trip of config.toml).
-//! The remaining surfaces (tui/gui/verify/extract/build-index/
+//! Card C5 (M3) wired the TUI surface: `tui` (tui::command — ratatui
+//! management surface, thin client of the daemon's /api/* control API).
+//! The remaining surfaces (gui/verify/extract/build-index/
 //! install-service) stay C0 stubs that print "not implemented" and exit
 //! 0; real behavior lands in later cards (M1+).
 
@@ -24,6 +26,7 @@ mod fts;
 mod massguard;
 mod mcp_server;
 mod mcp_tools;
+mod tui;
 mod verify;
 
 // The daemon's bind default lives in `config::McpConfig` (127.0.0.1:8420);
@@ -103,6 +106,11 @@ fn main() -> ExitCode {
         // until their cards land.
         Ok(Command::Status) => cli::status_command(&args[1..]),
         Ok(Command::Config) => cli::config_command(&args[1..]),
+        // C5 (M3): the ratatui TUI surface is live — `vtrex tui` is a
+        // thin client of the daemon's /api/* control API (readiness
+        // panel, config summary + edit view, action triggers with
+        // progress lines, connect info).
+        Ok(Command::Tui) => tui::command(&args[1..]),
         Ok(command) => {
             // C0 stub: every other non-serve surface prints "not implemented" and exits 0.
             println!("vtrex {}: not implemented", command.name());

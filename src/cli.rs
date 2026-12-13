@@ -52,7 +52,9 @@ enum FetchError {
 }
 
 /// The card-mandated actionable error for an unreachable daemon (step 1).
-fn unreachable_message(addr: &str) -> String {
+/// pub(crate) so the TUI (C5) renders the exact same wording — one
+/// source for the string, no parallel copy.
+pub(crate) fn unreachable_message(addr: &str) -> String {
     format!("vtrex: daemon not running — start with `vtrex serve` (tried http://{addr}/api/status)")
 }
 

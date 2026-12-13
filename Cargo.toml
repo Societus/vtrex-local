@@ -21,7 +21,14 @@ repository = "https://base.societus.club/societus/vtrex-local"
 #       CLI client path uses it for the card-mandated GET /api/status
 #       call (spec §4: every management surface is a thin client of
 #       /api/*). The daemon's serve path still never executes it.
-#   Still to come on allowlist: ratatui + crossterm (TUI), open;
+#   C5: ratatui + crossterm landed — the TUI is this card's, and the
+#       card names both crates explicitly. Unconditional deps because
+#       the TUI ships in the default (headless) build: headless is
+#       first-class (constraint 7), and the `gui` feature stays
+#       untouched by this card. src/tui.rs widens ureq's client use to
+#       the TUI's /api/* calls (same shape as C4's status path); the
+#       daemon's serve path still never executes any of it.
+#   Still to come on allowlist: open;
 #       eframe/egui behind the `gui` feature below.
 
 [features]
@@ -32,7 +39,9 @@ gui = []
 
 [dependencies]
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"] }
+crossterm = "0.29.0"
 csv = "1.4.0"
+ratatui = "0.30.2"
 rmcp = { version = "3", default-features = false, features = ["server", "transport-streamable-http-server"] }
 rusqlite = { version = "0.44.0", features = ["bundled"] }
 serde = { version = "1.0.230", features = ["derive"] }
