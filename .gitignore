@@ -4,6 +4,9 @@
 # Build artifacts
 target/
 
+# C9 packaging output (build-deb.sh dist/deb/*.deb — CI + local builds)
+dist/
+
 # Commit-message scratch file (fleet convention: git commit -F)
 .git-commit-message.tmp
 

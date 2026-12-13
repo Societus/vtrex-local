@@ -1,0 +1,24 @@
+# vtrex.service — Field Manual Vault daemon unit (card C9, steps 1+3;
+# spec §9). Shipped by the .deb at /lib/systemd/system/vtrex.service and
+# embedded verbatim in packaging/install.sh (the CI drift-checks the two).
+#
+# Headless first-class (spec §2/§9, card step 3): this unit never needs a
+# display. Install-time detection picks the management SURFACE only
+# (config.toml `management`); the daemon's mode never changes.
+[Unit]
+Description=Field Manual Vault: local corpus daemon (MCP + control API + docs)
+After=network.target
+
+[Service]
+ExecStart=/usr/bin/vtrex serve
+Restart=on-failure
+RestartSec=3
+# systemd does not set $HOME for system services; the daemon resolves its
+# data dir (~/.local/share/fmv, spec §10) from HOME. Pin it so the service
+# reads the same config.toml the installer records the management surface
+# into (the .deb postinst and install.sh --bin both run as root and both
+# pin HOME=/root when recording).
+Environment=HOME=/root
+
+[Install]
+WantedBy=multi-user.target

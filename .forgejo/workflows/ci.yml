@@ -40,10 +40,54 @@ jobs:
         run: cargo test --all
       - name: Build (headless, default features)
         run: cargo build --release
-      # C0 note: `gui` is an empty placeholder feature, so this build needs no
-      # GL/X11 dev libs. NOTE for the GUI card: the shared landhunter image
-      # (alpine 3.21) does NOT ship X11/GL dev packages; when egui/eframe
-      # lands behind `gui`, add an inline `apk add` step for them here.
-      # Do NOT rebuild the shared image.
+      # C9 (card step 4): stage the headless binary BEFORE the gui build
+      # overwrites target/release/vtrex (same target dir, one binary path).
+      - name: Stage headless binary for packaging
+        run: |
+          mkdir -p dist/pkg-headless/usr/bin
+          cp target/release/vtrex dist/pkg-headless/usr/bin/vtrex
+      - name: Package .deb (headless variant)
+        run: bash packaging/build-deb.sh --binary dist/pkg-headless/usr/bin/vtrex --variant headless --outdir dist/deb
+      # C0 note (kept as history) + C9 resolution: the old note said the
+      # shared landhunter image (alpine 3.21) does NOT ship X11/GL dev
+      # packages and to add an inline `apk add` step when egui/eframe lands.
+      # C9 verified the note is moot for the gui build: this exact tree
+      # compiles with --features gui inside rust:1-alpine (busybox; no
+      # X11/GL/Wayland dev packages present) — clean build, 9m39s. eframe's
+      # glow/x11/wayland features resolve their system deps at runtime
+      # (dlopen), not at link time, so the baked toolchain (gcc + musl-dev
+      # + rustup stable) suffices. No `apk add` step added; the shared
+      # image was NOT rebuilt (as the note required).
       - name: Build (gui feature)
         run: cargo build --release --features gui
+      - name: Stage gui binary for packaging
+        run: |
+          mkdir -p dist/pkg-gui/usr/bin
+          cp target/release/vtrex dist/pkg-gui/usr/bin/vtrex
+      - name: Package .deb (gui variant)
+        run: bash packaging/build-deb.sh --binary dist/pkg-gui/usr/bin/vtrex --variant gui --outdir dist/deb
+      # Busybox-toolchain-proven checks (ar t / ar p | tar -xzO / awk /
+      # diff / sh -n all verified inside rust:1-alpine this session).
+      - name: Package sanity checks
+        run: |
+          set -u
+          fail=0
+          for f in dist/deb/vtrex_*.deb; do
+            echo "== $f"
+            ar t "$f" || fail=1
+            ar p "$f" control.tar.gz | tar -xzO control | grep -q '^Package: vtrex$' || {
+              echo "FATAL: bad control in $f"
+              fail=1
+            }
+          done
+          sh -n packaging/build-deb.sh || fail=1
+          sh -n packaging/install.sh || fail=1
+          awk '/BEGIN EMBEDDED UNIT/{f=1;next} /^cat <<.VTREX_UNIT_EOF/{next} /^VTREX_UNIT_EOF$/{f=0} /END EMBEDDED UNIT/{f=0} f' \
+            packaging/install.sh > /tmp/unit-embedded.txt
+          if diff -u packaging/vtrex.service /tmp/unit-embedded.txt; then
+            echo "unit drift check: OK"
+          else
+            echo "FATAL: install.sh embedded unit != packaging/vtrex.service"
+            fail=1
+          fi
+          exit "$fail"
