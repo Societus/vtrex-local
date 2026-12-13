@@ -178,8 +178,11 @@ fn serve_command() -> ExitCode {
             }
         };
         println!(
-            "vtrex: serving MCP at http://{addr}/mcp (stateless streamable-HTTP; no Mcp-Session-Id) + /healthz + /api/* control API"
+            "vtrex: serving MCP at http://{addr}/mcp (stateless streamable-HTTP; no Mcp-Session-Id) + /healthz + /docs + /api/* control API"
         );
+        // C7 (spec §3/§8): the docs URL printed at startup so every
+        // surface's "open docs" action has one obvious origin.
+        println!("vtrex: docs at http://{addr}/docs");
         match axum::serve(listener, control::app(state)).await {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => {

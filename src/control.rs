@@ -4,6 +4,8 @@
 //! table) merged onto C1's stateless MCP routes:
 //!
 //! - `GET /healthz` — C1's base payload with a live corpus line.
+//! - `GET /docs` — the internal docs page (spec §4 route table, §8):
+//!   static HTML embedded at build time; the daemon never writes it.
 //! - `GET /api/status` — readiness rows + next action + action progress.
 //! - `GET /api/config` — the config with secrets masked (`<redacted>`).
 //! - `PUT /api/config` — full config object; validates, persists at mode
@@ -226,6 +228,14 @@ impl AppState {
     }
 }
 
+/// The docs page (spec §4 route table, §8): static HTML embedded at build
+/// time. The source of truth is docs/vtrex-docs.md (the copy that passes
+/// burstiness_check.py); docs/vtrex-docs.html is generated from it by
+/// .chain/c7-md2html.py, whose text-equivalence check fails loudly on any
+/// drift. The daemon never writes this page, and it carries zero corpus
+/// data.
+const DOCS_HTML: &str = include_str!("../docs/vtrex-docs.html");
+
 /// The whole HTTP app: control API + live healthz + C1's `/mcp` routes
 /// (C3: the MCP routes share this state so tools/call reaches the catalog
 /// and the extracted MD tree).
@@ -233,6 +243,7 @@ pub fn app(state: AppState) -> Router {
     let mcp_routes = mcp_server::routes(state.clone());
     Router::new()
         .route("/healthz", get(healthz))
+        .route("/docs", get(docs_page))
         .route("/api/status", get(status))
         .route("/api/config", get(get_config).put(put_config))
         .route("/api/verify", post(start_verify))
@@ -240,6 +251,12 @@ pub fn app(state: AppState) -> Router {
         .route("/api/build-index", post(start_build_index))
         .with_state(state)
         .merge(mcp_routes)
+}
+
+/// GET /docs — the internal docs page as text/html (spec §8). Static
+/// content: the daemon remains the only writer of state.
+async fn docs_page() -> axum::response::Html<&'static str> {
+    axum::response::Html(DOCS_HTML)
 }
 
 /// C1's base health payload with a live corpus line (C1's static string
@@ -740,6 +757,28 @@ pub(crate) mod tests {
         (status, body.to_string())
     }
 
+    /// Like `http` but also returns the response head (for content-type
+    /// checks); no request body.
+    pub(crate) fn http_with_head(method: &str, base: &str, path: &str) -> (u16, String, String) {
+        use std::io::{Read, Write};
+        let addr = base.strip_prefix("http://").expect("http base");
+        let mut stream = std::net::TcpStream::connect(addr).expect("connect");
+        let request =
+            format!("{method} {path} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n");
+        stream.write_all(request.as_bytes()).expect("write request");
+        let mut response = Vec::new();
+        stream.read_to_end(&mut response).expect("read response");
+        let text = String::from_utf8_lossy(&response).into_owned();
+        let (head, body) = text.split_once("\r\n\r\n").unwrap_or((text.as_str(), ""));
+        let status = head
+            .lines()
+            .next()
+            .and_then(|line| line.split_whitespace().nth(1))
+            .and_then(|code| code.parse().ok())
+            .unwrap_or(0);
+        (status, head.to_string(), body.to_string())
+    }
+
     pub(crate) fn json_of(body: &str) -> serde_json::Value {
         serde_json::from_str(body).expect("response JSON")
     }
@@ -1082,6 +1121,51 @@ pub(crate) mod tests {
         if let Some(root) = corpus.parent() {
             let _ = fs::remove_dir_all(root);
         }
+    }
+
+    /// C7: GET /docs serves the embedded docs page as text/html (spec §4
+    /// route table, §8). Static content — the daemon remains the only
+    /// writer of state, and the page carries zero corpus data.
+    #[test]
+    fn docs_page_serves_embedded_html() {
+        let data_dir = std::env::temp_dir().join(format!(
+            "vtrex-c7-docs-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let state = AppState::new(
+            config::Config::default(),
+            data_dir.clone(),
+            "127.0.0.1:0".to_string(),
+        );
+        let (base, _rt) = spawn_test_server(state);
+        let (status, head, body) = http_with_head("GET", &base, "/docs");
+        assert_eq!(status, 200);
+        assert!(
+            head.to_ascii_lowercase()
+                .contains("content-type: text/html"),
+            "content-type head: {head}"
+        );
+        assert!(body.contains("<h1>vtrex docs</h1>"), "docs h1 present");
+        assert!(
+            body.contains("<h2>Quickstart</h2>"),
+            "docs open with the plain-language Quickstart (operator tone-read revision)"
+        );
+        assert!(
+            body.contains(
+                "<h2>If you'd rather your AI assistant know how it works, and would rather not be bothered</h2>"
+            ),
+            "operator's deep-dive heading present verbatim"
+        );
+        assert!(
+            body.contains("Where to start"),
+            "docs carry the where-to-start framing"
+        );
+        assert!(
+            body.contains("hermes config set mcp_servers.fmv_local.url"),
+            "docs carries the Hermes connect line"
+        );
+        let _ = fs::remove_dir_all(&data_dir);
     }
 
     /// ACCEPTANCE: the synthetic fixture corpus — 2 families × 2 pubs
