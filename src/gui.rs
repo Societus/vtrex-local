@@ -453,11 +453,16 @@ mod impl_gui {
             ui.label("waiting for the daemon…");
         }
         for row in &model.rows {
-            let mark = if row.ready { "✓" } else { "✗" };
-            let color = if row.ready {
-                eframe::egui::Color32::GREEN
+            // ASCII marks on purpose: egui's bundled font stack (Ubuntu-Light
+            // + NotoEmoji + emoji-icon-font) lacks ✓/✗/→ — the Xvfb smoke
+            // caught them rendering as tofu boxes. Colored words render
+            // everywhere and read unambiguously (spec §7a's ✓/✗ is the
+            // status *semantic*; the TUI keeps the glyphs — terminal fonts
+            // have them).
+            let (mark, color) = if row.ready {
+                ("OK", eframe::egui::Color32::GREEN)
             } else {
-                eframe::egui::Color32::RED
+                ("NO", eframe::egui::Color32::RED)
             };
             ui.horizontal(|ui| {
                 ui.colored_label(color, mark);
@@ -465,7 +470,7 @@ mod impl_gui {
                 ui.label(&row.detail);
                 if !row.ready {
                     if let Some(next) = &row.next_action {
-                        ui.colored_label(eframe::egui::Color32::YELLOW, format!("→ {next}"));
+                        ui.colored_label(eframe::egui::Color32::YELLOW, format!("next: {next}"));
                     }
                 }
             });
