@@ -950,6 +950,17 @@ fn fit_sections(mut sections: Vec<Section>, height: usize) -> Vec<Line<'static>>
             None => break,
         }
     }
+    // Absolute last resort: trim the header's status line — the title
+    // line never goes (it carries the address and the ready state).
+    while total > height {
+        match sections.iter().position(|s| s.tag == SectionTag::Header) {
+            Some(pos) if sections[pos].lines.len() > 1 => {
+                sections[pos].lines.pop();
+                total -= 1;
+            }
+            _ => break,
+        }
+    }
     sections.into_iter().flat_map(|s| s.lines).collect()
 }
 
@@ -1580,5 +1591,150 @@ mod tests {
             assert_eq!(mode & 0o777, 0o600, "config.toml must stay 0600");
         }
         let _ = fs::remove_dir_all(&root);
+    }
+
+    // --- card step 3: small terminals (80x24 and below, no panics) --------
+
+    /// A fully populated model: status + config both applied.
+    fn populated_model() -> TuiModel {
+        let mut model = TuiModel::new("127.0.0.1:8420");
+        model.apply(Update::Status(Ok(status_payload())));
+        model.apply(Update::Config(Ok(config_payload())));
+        model
+    }
+
+    fn config_payload() -> Value {
+        serde_json::json!({
+            "corpus_path": "/srv/vault",
+            "management": "tui",
+            "families": ["Fam A", "Fam B"],
+            "search_mode": "fts5",
+            "model": {"base_url": "http://127.0.0.1:1234/v1", "model": "fixture-model", "api_key": config::PUT_PRESERVE},
+            "mcp": {"bind": "127.0.0.1", "port": 8420, "auth_token": ""}
+        })
+    }
+
+    /// At the reference size every section renders: header, all six
+    /// readiness rows, the config summary, connect info, the footer.
+    #[test]
+    fn render_dashboard_at_80x24_contains_every_section() {
+        let text = render_text(&populated_model(), 80, 24);
+        assert!(text.contains("vtrex 0.1.0 — 127.0.0.1:8420"), "{text}");
+        assert!(text.contains("READINESS"));
+        for check in [
+            "corpus folder",
+            "verified",
+            "extracted",
+            "keyword index",
+            "semantic (v1.1)",
+            "mcp server",
+        ] {
+            assert!(text.contains(check), "row missing: {check}\n{text}");
+        }
+        assert!(text.contains("CONFIG"));
+        assert!(text.contains("/srv/vault"), "{text}");
+        assert!(text.contains("Fam A, Fam B"), "{text}");
+        assert!(text.contains("CONNECT"));
+        assert!(text.contains("http://127.0.0.1:8420/mcp"), "{text}");
+        assert!(text.contains("http://127.0.0.1:8420/docs"), "{text}");
+        assert!(
+            text.contains("q quit · c config · 1 verify · 2 extract · 3 build-index"),
+            "{text}"
+        );
+    }
+
+    /// At 40x10 the priority fit keeps the spine (header, readiness,
+    /// footer) and drops config + connect — graceful, not panicky.
+    #[test]
+    fn render_dashboard_at_40x10_keeps_the_spine_and_drops_the_extras() {
+        let text = render_text(&populated_model(), 40, 10);
+        assert!(text.contains("vtrex 0.1.0"), "{text}");
+        assert!(text.contains("READINESS"), "{text}");
+        assert!(text.contains("corpus folder"), "{text}");
+        assert!(text.contains("q quit"), "{text}");
+        assert!(
+            !text.contains("CONNECT"),
+            "connect dropped at 40x10: {text}"
+        );
+        assert!(
+            !text.contains("Fam A"),
+            "config summary dropped at 40x10: {text}"
+        );
+    }
+
+    /// The card's no-panics bar: every size down to a single row renders
+    /// (whatever fits fits — the header title is the line that survives
+    /// everywhere; at width 1 it renders as its first character).
+    #[test]
+    fn render_survives_every_size_down_to_one_row() {
+        let model = populated_model();
+        for (width, height) in [(80, 24), (40, 10), (24, 8), (10, 3), (5, 2), (1, 1)] {
+            let text = render_text(&model, width, height);
+            let first_line = text.lines().next().unwrap_or("");
+            assert!(
+                first_line.starts_with('v'),
+                "header title missing at {width}x{height}: {text:?}"
+            );
+        }
+    }
+
+    /// Step 5's progress guarantee at a small size: while an action runs,
+    /// the progress line (phase + counts) survives the 40x10 fit.
+    #[test]
+    fn action_progress_line_survives_small_terminals() {
+        let mut model = populated_model();
+        model.apply(Update::Status(Ok(serde_json::json!({
+            "ready": false,
+            "next_action": null,
+            "rows": [],
+            "action": {"action": "verify", "phase": "running", "done": 3, "total": 12, "message": "verifying", "started_ms": 1, "finished_ms": null},
+            "environment": {"headless": true, "recommended_management": "tui"},
+            "mcp_url": "http://127.0.0.1:8420/mcp",
+            "version": "0.1.0"
+        }))));
+        // The line itself survives the 40x10 fit (the section is not
+        // dropped even when config/connect are). At width 40 the counts
+        // clip, so the full text is checked at width 80 below.
+        let small = render_text(&model, 40, 10);
+        assert!(small.contains("ACTIONS"), "{small}");
+        assert!(small.contains("verify"), "{small}");
+        let wide = render_text(&model, 80, 10);
+        assert!(wide.contains("ACTIONS — verify — running"), "{wide}");
+        assert!(wide.contains("3/12"), "{wide}");
+        assert!(wide.contains("verifying"), "{wide}");
+    }
+
+    /// The fit logic itself, checked through the section builder: at one
+    /// row only the header survives; the footer keys survive at the
+    /// 40x10 fit.
+    #[test]
+    fn fit_sections_prioritise_header_and_footer() {
+        let model = populated_model();
+        let one_row = fit_sections(dashboard_sections(&model, 80), 1);
+        assert_eq!(one_row.len(), 1);
+        let header: String = one_row[0]
+            .spans
+            .iter()
+            .map(|span| span.content.as_ref())
+            .collect();
+        assert!(header.contains("vtrex"), "{header}");
+
+        let small = fit_sections(dashboard_sections(&model, 40), 10);
+        assert_eq!(small.len(), 10);
+        let footer: String = small[small.len() - 1]
+            .spans
+            .iter()
+            .map(|span| span.content.as_ref())
+            .collect();
+        assert!(footer.contains("q quit"), "{footer}");
+    }
+
+    /// Truncation is char-boundary safe and appends an ellipsis.
+    #[test]
+    fn truncate_is_char_safe_and_appends_an_ellipsis() {
+        assert_eq!(truncate("hello", 10), "hello");
+        assert_eq!(truncate("hello world", 6), "hello…");
+        assert_eq!(truncate("héllo", 4), "hél…");
+        assert_eq!(truncate("", 5), "");
     }
 }
