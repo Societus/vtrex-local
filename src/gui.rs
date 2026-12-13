@@ -999,6 +999,54 @@ mod impl_gui {
             let _ = fs::remove_dir_all(&root);
         }
 
+        /// Headless render smoke (card step 4): the whole card content
+        /// runs through egui's own test harness — no window, no display
+        /// (the Xvfb smoke covers the real window). An empty model and a
+        /// fully populated model both render without panics, which is the
+        /// headless half of "controls exist and are constructed".
+        /// Keyboard reachability itself is egui's built-in behaviour
+        /// (Tab cycles focus; Space/Enter activate) — documented in
+        /// docs/gui-accessibility.md, not reimplemented here (the card
+        /// says do not over-invest).
+        #[test]
+        fn render_body_runs_headless_without_panics() {
+            let (cmd_tx, _cmd_rx) = mpsc::channel::<Command>();
+
+            // Empty model: every section renders its waiting state.
+            let mut empty = GuiModel::default();
+            eframe::egui::__run_test_ui(|ui| {
+                render(&mut empty, &cmd_tx, ui);
+            });
+
+            // Populated model: readiness rows, action line, form fields,
+            // displays, and both buttons all construct.
+            let mut full = GuiModel {
+                addr: "127.0.0.1:8420".to_string(),
+                docs_url: "http://127.0.0.1:8420/docs".to_string(),
+                ..Default::default()
+            };
+            full.apply(Update::Status(Ok(json!({
+                "ready": false,
+                "next_action": "run verify",
+                "rows": [
+                    {"check": "corpus folder", "ready": true, "detail": "/srv/vault", "next_action": null},
+                    {"check": "verified", "ready": false, "detail": "never verified", "next_action": "run verify"}
+                ],
+                "action": {"action": null, "phase": "idle", "done": 0, "total": 0, "message": ""},
+                "mcp_url": "http://127.0.0.1:8420/mcp",
+                "version": "0.1.0"
+            }))));
+            full.apply(Update::Config(Ok(json!({
+                "corpus_path": "/srv/vault",
+                "families": [],
+                "model": {"base_url": "http://127.0.0.1:11434/v1", "model": "m", "api_key": ""},
+                "mcp": {"bind": "127.0.0.1", "port": 8420}
+            }))));
+            eframe::egui::__run_test_ui(|ui| {
+                render(&mut full, &cmd_tx, ui);
+            });
+        }
+
         /// Daemon down → the card's unreachable wording (single-sourced
         /// from C4 via cli::unreachable_message).
         #[test]
