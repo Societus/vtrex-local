@@ -1737,4 +1737,215 @@ mod tests {
         assert_eq!(truncate("héllo", 4), "hél…");
         assert_eq!(truncate("", 5), "");
     }
+    // --- card step 4: headless testability — config view, state machine,
+    //      PUT-body assembly, update application (all pure functions
+    //      over structs; every test here touches no terminal) ---------------
+
+    /// The config view renders its fields, the selection marker, and the
+    /// staged-edit marker — all through TestBackend, no terminal.
+    #[test]
+    fn config_view_renders_fields_selection_and_staged_markers() {
+        let mut model = populated_model();
+        model.view = View::Config;
+        // Stage one edit: corpus_path (field 0).
+        model.config_state.selected = 0;
+        model.config_state.begin("/srv/vault");
+        model.config_state.input = "/srv/edited".to_string();
+        model.config_state.commit();
+        let text = render_text(&model, 80, 24);
+        assert!(text.contains("SETTINGS"), "{text}");
+        // The staged value shows in the field row, with the ✎ marker.
+        assert!(text.contains("corpus_path = /srv/edited"), "{text}");
+        assert!(text.contains("✎"), "staged marker: {text}");
+        assert!(text.contains("▶"), "selection marker: {text}");
+        // All nine §7b fields are listed (search_mode is not one of §7b's).
+        for key in [
+            "corpus_path",
+            "management",
+            "families",
+            "model.base_url",
+            "model.model",
+            "model.api_key",
+            "mcp.bind",
+            "mcp.port",
+            "mcp.auth_token",
+        ] {
+            assert!(text.contains(key), "field missing: {key}\n{text}");
+        }
+        assert!(text.contains("q quit"), "{text}");
+    }
+
+    /// The state machine: begin pre-fills non-secrets only (a secret
+    /// field never pre-fills, even from a bogus current value), commit
+    /// stages (re-commit replaces, never duplicates), cancel clears the
+    /// input and leaves staged entries alone.
+    #[test]
+    fn config_state_machine_begin_commit_cancel() {
+        let mut model = populated_model();
+        model.view = View::Config;
+        // Non-secret: begin pre-fills the current value.
+        model.config_state.selected = 0;
+        model.config_state.begin("/srv/vault");
+        assert!(model.config_state.editing);
+        assert_eq!(model.config_state.input, "/srv/vault");
+        model.config_state.cancel();
+        // Secret (field 5 = model.api_key): begin never pre-fills.
+        model.config_state.selected = 5;
+        model.config_state.begin("<set>");
+        assert_eq!(model.config_state.input, "");
+        model.config_state.cancel();
+        // Commit stages; re-commit replaces, never duplicates.
+        model.config_state.selected = 3; // model.base_url
+        model.config_state.begin("");
+        model.config_state.input = "http://100.69.81.92:1234/v1".to_string();
+        model.config_state.commit();
+        assert_eq!(
+            model.config_state.staged,
+            vec![(3, "http://100.69.81.92:1234/v1".to_string())]
+        );
+        model.config_state.selected = 3;
+        model.config_state.begin("");
+        model.config_state.input = "http://127.0.0.1:9/v1".to_string();
+        model.config_state.commit();
+        assert_eq!(model.config_state.staged.len(), 1, "re-commit replaces");
+        assert_eq!(model.config_state.staged[0].1, "http://127.0.0.1:9/v1");
+        assert!(!model.config_state.editing);
+        // Cancel clears editing + input; staged survives.
+        model.config_state.selected = 4;
+        model.config_state.begin("");
+        model.config_state.input = "temp".to_string();
+        model.config_state.cancel();
+        assert!(!model.config_state.editing);
+        assert_eq!(model.config_state.input, "");
+        assert_eq!(model.config_state.staged.len(), 1);
+    }
+
+    /// build_put_body: mcp.port input becomes a JSON number (bad input
+    /// rejected), families split on commas (empties dropped), nested
+    /// keys land in their tables (untouched fields preserved), unknown
+    /// indices rejected.
+    #[test]
+    fn build_put_body_types_port_and_splits_families() {
+        let config = config_payload();
+        // Port: string input → JSON number.
+        let body = build_put_body(&config, &[(7, "9420".to_string())]).expect("port");
+        assert_eq!(body["mcp"]["port"].as_u64(), Some(9420));
+        assert!(
+            body["mcp"]["port"].is_number(),
+            "port must be a JSON number"
+        );
+        // Bad port: rejected before anything is built.
+        let err = build_put_body(&config, &[(7, "abc".to_string())]).unwrap_err();
+        assert!(err.contains("mcp.port"), "{err}");
+        // Families: comma-split, trimmed, empties dropped.
+        let body = build_put_body(&config, &[(2, "Fam A, Fam B".to_string())]).expect("families");
+        assert_eq!(body["families"], serde_json::json!(["Fam A", "Fam B"]));
+        let body = build_put_body(&config, &[(2, "".to_string())]).expect("empty families");
+        assert_eq!(body["families"], serde_json::json!([]));
+        // Nested keys: model.* lands in the [model] table; the rest is
+        // preserved untouched.
+        let body = build_put_body(&config, &[(4, "new-model".to_string())]).expect("model name");
+        assert_eq!(body["model"]["model"], "new-model");
+        assert_eq!(
+            body["model"]["base_url"], "http://127.0.0.1:1234/v1",
+            "untouched fields preserved"
+        );
+        // Top-level scalars.
+        let body = build_put_body(&config, &[(1, "gui".to_string())]).expect("management");
+        assert_eq!(body["management"], "gui");
+        // Unknown index: rejected.
+        let err = build_put_body(&config, &[(99, "x".to_string())]).unwrap_err();
+        assert!(err.contains("99"), "{err}");
+    }
+
+    /// model.apply covers the remaining update variants: trigger
+    /// feedback, rejection, save success (message + staged cleared),
+    /// save failure (staged kept for retry), config-fetch failure.
+    #[test]
+    fn model_apply_covers_trigger_and_save_updates() {
+        let mut model = TuiModel::new("127.0.0.1:8420");
+        model.apply(Update::Triggered { action: "verify" });
+        assert!(model.message.as_deref().unwrap().contains("verify"));
+        model.apply(Update::TriggerRejected {
+            message: "an action is already running".into(),
+        });
+        assert!(model
+            .message
+            .as_deref()
+            .unwrap()
+            .contains("already running"));
+        // Save success: message + staged cleared.
+        model.config_state.staged.push((0, "/x".to_string()));
+        model.apply(Update::Saved(Ok(serde_json::json!({"saved": true}))));
+        assert_eq!(model.message.as_deref(), Some("saved"));
+        assert!(
+            model.config_state.staged.is_empty(),
+            "staged cleared on save"
+        );
+        // Save failure: daemon's text surfaces; staged kept for retry.
+        model.config_state.staged.push((0, "/x".to_string()));
+        model.apply(Update::Saved(Err(
+            "config invalid: mcp.port must be 1-65535".into(),
+        )));
+        assert!(model.message.as_deref().unwrap().contains("config invalid"));
+        assert_eq!(model.config_state.staged.len(), 1, "staged kept for retry");
+        // Config-fetch failure surfaces as a message.
+        model.apply(Update::Config(Err("boom".into())));
+        assert!(model.message.as_deref().unwrap().contains("boom"));
+    }
+    /// Key dispatch glue, headless: handle_key routes constructed key
+    /// events to view transitions, action triggers, editing, save, and
+    /// quit — no terminal, only crossterm event structs.
+    #[test]
+    fn handle_key_dispatches_dashboard_and_config_keys() {
+        let press =
+            |code: KeyCode| KeyEvent::new_with_kind(code, KeyModifiers::NONE, KeyEventKind::Press);
+        let mut model = populated_model();
+
+        // Dashboard: '1' triggers verify (and says so in the message).
+        let cmd = handle_key(&mut model, &press(KeyCode::Char('1')));
+        assert!(matches!(cmd, Some(Command::Trigger { action: "verify" })));
+        assert!(model.message.as_deref().unwrap().contains("verify"));
+
+        // 'c' opens the config view and asks for a config load.
+        let cmd = handle_key(&mut model, &press(KeyCode::Char('c')));
+        assert_eq!(model.view, View::Config);
+        assert!(matches!(cmd, Some(Command::LoadConfig)));
+
+        // Config view: Down moves the selection; Enter begins editing
+        // (pre-filled with the field's current value — management = tui).
+        handle_key(&mut model, &press(KeyCode::Down));
+        assert_eq!(model.config_state.selected, 1);
+        handle_key(&mut model, &press(KeyCode::Enter));
+        assert!(model.config_state.editing);
+        assert_eq!(model.config_state.input, "tui");
+
+        // Typing appends; Enter commits (stages field 1).
+        handle_key(&mut model, &press(KeyCode::Char('g')));
+        handle_key(&mut model, &press(KeyCode::Enter));
+        assert!(!model.config_state.editing);
+        assert_eq!(model.config_state.staged, vec![(1, "tuig".to_string())]);
+
+        // 's' with a staged edit asks for a save.
+        let cmd = handle_key(&mut model, &press(KeyCode::Char('s')));
+        assert!(matches!(cmd, Some(Command::SaveConfig { .. })));
+
+        // Esc returns to the dashboard; 'q' quits from there.
+        handle_key(&mut model, &press(KeyCode::Esc));
+        assert_eq!(model.view, View::Dashboard);
+        handle_key(&mut model, &press(KeyCode::Char('q')));
+        assert!(model.should_quit);
+
+        // Release events are ignored — only Press acts.
+        let mut model2 = populated_model();
+        handle_key(
+            &mut model2,
+            &KeyEvent::new_with_kind(
+                KeyCode::Char('q'),
+                KeyModifiers::NONE,
+                KeyEventKind::Release,
+            ),
+        );
+        assert!(!model2.should_quit);
+    }
 }
