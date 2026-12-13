@@ -11,6 +11,27 @@
 //! - `PUT /api/config` — full config object; validates, persists at mode
 //!   0600, updates in-memory state. The mask sentinel `PUT_PRESERVE`
 //!   preserves a stored secret when echoed back.
+//!
+//!   **Replace semantics (QA finding F-02 — the contract, stated
+//!   plainly):** the body IS the new config. Unspecified fields reset to
+//!   their struct defaults (`#[serde(default)]` on `config::Config` and
+//!   its nested structs); they do not keep their current values. A
+//!   partial body like `{"families": ["Fam A"]}` resets `corpus_path` to
+//!   "" and `mcp.port` to 8420. Secrets survive only via the `<redacted>`
+//!   sentinel echo: a masked-GET → edit → full-PUT cycle preserves them;
+//!   a body that omits a secret field wipes it. Every shipped surface
+//!   writes whole configs — the TUI and GUI PUT the complete masked
+//!   config after edits, and the CLI loads the whole struct, mutates one
+//!   key, and saves the whole struct back (it never writes a partial
+//!   config) — so no shipped flow hits the reset. A hand-rolled client
+//!   must send the complete object.
+//! - `GET /api/connect` — MCP URL + per-client snippets (spec §4 route
+//!   table, §7c; QA finding F-01 — the route the card chain dropped):
+//!   the live streamable-HTTP URL (the same config SSOT `GET /api/status`
+//!   serves) plus copy-paste guidance per client — Hermes one-liner,
+//!   Claude connector, ChatGPT developer mode, Grok, generic
+//!   streamable-HTTP client. Credential-free by construction: the route
+//!   never reads or ships `model.api_key` / `mcp.auth_token`.
 //! - `POST /api/verify` / `/api/extract` / `/api/build-index` — start an
 //!   action (202) or 409 when one is already running; progress is polled
 //!   via `GET /api/status` (`action.phase/done/total/message`).
@@ -246,6 +267,7 @@ pub fn app(state: AppState) -> Router {
         .route("/docs", get(docs_page))
         .route("/api/status", get(status))
         .route("/api/config", get(get_config).put(put_config))
+        .route("/api/connect", get(connect))
         .route("/api/verify", post(start_verify))
         .route("/api/extract", post(start_extract))
         .route("/api/build-index", post(start_build_index))
@@ -464,6 +486,10 @@ async fn get_config(State(state): State<AppState>) -> Json<serde_json::Value> {
     Json(masked_config(&state.read_config()))
 }
 
+/// PUT /api/config — replace semantics (QA finding F-02, documented in
+/// the module docs): the body IS the new config; omitted fields reset to
+/// struct defaults; secrets survive only via the `<redacted>` sentinel
+/// echo. Every shipped surface writes whole configs — see module docs.
 async fn put_config(
     State(state): State<AppState>,
     body: Bytes,
@@ -518,6 +544,44 @@ async fn put_config(
         StatusCode::OK,
         Json(json!({"saved": true, "config": masked_config(&incoming)})),
     )
+}
+
+/// GET /api/connect — MCP URL + per-client snippets (spec §4 route table,
+/// §7c; QA finding F-01). The MCP URL is the same config SSOT
+/// `GET /api/status` serves; the snippets mirror the docs page's connect
+/// section (docs/vtrex-docs.md, "Connecting your AI"). Credential-free by
+/// construction (card constraint 11 / spec §12): the route never reads
+/// `model.api_key` or `mcp.auth_token` — the auth line is posture text,
+/// never a value.
+async fn connect(State(state): State<AppState>) -> Json<serde_json::Value> {
+    let url = format!("http://{}/mcp", state.inner.listen_addr);
+    Json(json!({
+        "mcp_url": url,
+        "transport": "stateless streamable-HTTP — POST /mcp (JSON-RPC 2.0; no Mcp-Session-Id)",
+        "clients": [
+            {
+                "name": "hermes",
+                "snippet": format!("hermes config set mcp_servers.fmv_local.url {url}"),
+            },
+            {
+                "name": "claude",
+                "snippet": format!("Claude connector: add the MCP server URL {url}."),
+            },
+            {
+                "name": "chatgpt",
+                "snippet": format!("ChatGPT developer mode: add the MCP server URL {url}."),
+            },
+            {
+                "name": "grok",
+                "snippet": format!("Grok: add the MCP server URL {url}."),
+            },
+            {
+                "name": "generic_mcp_client",
+                "snippet": format!("Any MCP client that speaks streamable-HTTP: point it at {url}."),
+            },
+        ],
+        "auth": "bearer tokens are implemented and off by default; bind loopback or tailnet, never WAN without TLS (spec §12).",
+    }))
 }
 
 async fn start_verify(State(state): State<AppState>) -> (StatusCode, Json<serde_json::Value>) {
@@ -1025,6 +1089,70 @@ pub(crate) mod tests {
         let _ = fs::remove_dir_all(&root);
     }
 
+    /// C8b step 2 (QA F-02): the PUT /api/config replace contract, now
+    /// documented in the module docs — pinned as executable proof. A
+    /// partial body replaces, it does not merge: unspecified fields reset
+    /// to struct defaults, and secrets survive only via the `<redacted>`
+    /// sentinel echo (the preservation path itself is pinned by
+    /// config_get_masks_secrets_and_put_round_trips above).
+    #[test]
+    fn put_config_partial_body_replaces_not_merges() {
+        let root = std::env::temp_dir().join(format!(
+            "vtrex-c8b-put-semantics-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        let data_dir = root.join("data");
+        fs::create_dir_all(&data_dir).expect("data");
+        // Neutral fixture marker for the stored secret — never a real
+        // credential (card constraint 11 test fixture).
+        let stored_marker = "fixture-alpha-marker";
+        // A fully populated starting config: corpus set, non-default port,
+        // the marker stored as the auth token.
+        let config = config::Config {
+            corpus_path: "/tmp/vtrex-c8b-semantics-corpus".to_string(),
+            mcp: config::McpConfig {
+                port: 9420,
+                auth_token: stored_marker.to_string(),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let state = AppState::new(config, data_dir.clone(), "127.0.0.1:9".to_string());
+        let (base, _rt) = spawn_test_server(state);
+
+        // The F-02 repro shape: a partial body (families only).
+        let partial = json!({"families": ["Fam A"]});
+        let (status, body) = http("PUT", &base, "/api/config", Some(&partial.to_string()));
+        assert_eq!(status, 200, "partial put: {body}");
+        let value = json_of(&body);
+        assert_eq!(value["saved"], true);
+        // Replace, not merge: every unspecified field reset to its default.
+        assert_eq!(value["config"]["corpus_path"], "", "corpus_path reset");
+        assert_eq!(
+            value["config"]["mcp"]["port"].as_u64(),
+            Some(8420),
+            "port reset to default"
+        );
+        assert_eq!(value["config"]["families"][0], "Fam A");
+        // Secrets survive only via the sentinel echo: the partial body
+        // omitted the secret field, so the stored token was wiped.
+        assert_eq!(
+            value["config"]["mcp"]["auth_token"], "",
+            "secret wiped when the body omits it"
+        );
+        // And on disk: the replacement persisted; the old values are gone.
+        let text = fs::read_to_string(data_dir.join("config.toml")).expect("config file");
+        assert!(
+            !text.contains("vtrex-c8b-semantics-corpus"),
+            "old corpus path gone from disk"
+        );
+        assert!(!text.contains(stored_marker), "wiped marker gone from disk");
+        assert!(text.contains("Fam A"), "new families persisted");
+        let _ = fs::remove_dir_all(&root);
+    }
+
     #[test]
     fn second_action_gets_conflict() {
         let state = AppState::new(
@@ -1166,6 +1294,83 @@ pub(crate) mod tests {
             "docs carries the Hermes connect line"
         );
         let _ = fs::remove_dir_all(&data_dir);
+    }
+
+    /// C8b step 1 (QA F-01, spec §4 + §7c): GET /api/connect — the route
+    /// the card chain dropped. 200 + the MCP URL (the same config SSOT
+    /// /api/status serves) + per-client snippets consistent with the docs
+    /// page. Credential-free by construction (constraint 11): with secrets
+    /// configured, the response carries neither the values nor even the
+    /// mask sentinel — the route never touches secrets.
+    #[test]
+    fn connect_route_serves_url_and_snippets_without_credentials() {
+        let root = std::env::temp_dir().join(format!(
+            "vtrex-c8b-connect-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).expect("root");
+        // Secrets configured, so the credential-free claim is a real test.
+        let config = config::Config {
+            model: config::ModelEndpoint {
+                api_key: "fixture-connect-key".to_string(),
+                ..Default::default()
+            },
+            mcp: config::McpConfig {
+                auth_token: "fixture-connect-token".to_string(),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let state = AppState::new(config, root.clone(), "127.0.0.1:9".to_string());
+        let (base, _rt) = spawn_test_server(state);
+
+        let (status, body) = http("GET", &base, "/api/connect", None);
+        assert_eq!(status, 200, "connect route live: {body}");
+        let value = json_of(&body);
+        // The MCP URL — the same config SSOT /api/status serves.
+        assert_eq!(value["mcp_url"], "http://127.0.0.1:9/mcp");
+        assert!(value["transport"]
+            .as_str()
+            .unwrap()
+            .contains("streamable-HTTP"));
+
+        // Per-client snippets (spec §7c): the five clients, each carrying
+        // the live URL; the Hermes one-liner is the docs page's exact shape.
+        let clients = value["clients"].as_array().expect("clients array");
+        assert_eq!(clients.len(), 5);
+        let names: Vec<&str> = clients
+            .iter()
+            .map(|c| c["name"].as_str().unwrap_or_default())
+            .collect();
+        assert_eq!(
+            names,
+            ["hermes", "claude", "chatgpt", "grok", "generic_mcp_client"]
+        );
+        let hermes = clients
+            .iter()
+            .find(|c| c["name"] == "hermes")
+            .expect("hermes entry");
+        assert_eq!(
+            hermes["snippet"].as_str().unwrap(),
+            "hermes config set mcp_servers.fmv_local.url http://127.0.0.1:9/mcp",
+            "Hermes one-liner matches the docs page shape"
+        );
+        for client in clients {
+            let snippet = client["snippet"].as_str().unwrap_or_default();
+            assert!(
+                snippet.contains("http://127.0.0.1:9/mcp"),
+                "snippet carries the live URL: {snippet}"
+            );
+        }
+
+        // Constraint 11: no credentials anywhere in the response — not the
+        // values, not even the mask sentinel.
+        assert!(!body.contains("fixture-connect-key"), "api key leaked");
+        assert!(!body.contains("fixture-connect-token"), "auth token leaked");
+        assert!(!body.contains("<redacted>"), "no sentinel in connect info");
+        let _ = fs::remove_dir_all(&root);
     }
 
     /// ACCEPTANCE: the synthetic fixture corpus — 2 families × 2 pubs
