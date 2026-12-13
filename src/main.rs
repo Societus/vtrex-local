@@ -18,6 +18,7 @@ mod fixtures;
 mod fts;
 mod massguard;
 mod mcp_server;
+mod mcp_tools;
 mod verify;
 
 // The daemon's bind default lives in `config::McpConfig` (127.0.0.1:8420);

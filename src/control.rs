@@ -173,6 +173,17 @@ impl AppState {
             .unwrap_or_else(|e| e.into_inner())
     }
 
+    /// The catalog for the configured corpus (loads on first use; a failed
+    /// load is the error string, surfaced to the caller).
+    pub fn catalog_arc(&self) -> Result<Arc<catalog::Catalog>, String> {
+        self.ensure_catalog()
+    }
+
+    /// The data dir (the extracted MD tree + fts5 index live under it).
+    pub fn data_dir_path(&self) -> &Path {
+        &self.inner.data_dir
+    }
+
     /// Startup catalog load (spec §11): logs the outcome; a failure is a
     /// loud warning, not a serve failure — `/api/status` reports the truth.
     pub fn load_catalog_startup(&self) {
@@ -215,8 +226,11 @@ impl AppState {
     }
 }
 
-/// The whole HTTP app: control API + live healthz + C1's `/mcp` routes.
+/// The whole HTTP app: control API + live healthz + C1's `/mcp` routes
+/// (C3: the MCP routes share this state so tools/call reaches the catalog
+/// and the extracted MD tree).
 pub fn app(state: AppState) -> Router {
+    let mcp_routes = mcp_server::routes(state.clone());
     Router::new()
         .route("/healthz", get(healthz))
         .route("/api/status", get(status))
@@ -225,7 +239,7 @@ pub fn app(state: AppState) -> Router {
         .route("/api/extract", post(start_extract))
         .route("/api/build-index", post(start_build_index))
         .with_state(state)
-        .merge(mcp_server::routes())
+        .merge(mcp_routes)
 }
 
 /// C1's base health payload with a live corpus line (C1's static string

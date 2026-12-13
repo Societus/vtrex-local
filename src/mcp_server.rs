@@ -28,8 +28,8 @@ use rmcp::transport::streamable_http_server::{StreamableHttpServerConfig, Stream
 use rmcp::{ErrorData, RoleServer, ServerHandler};
 
 use rmcp::model::{
-    CallToolResponse, CallToolResult, ContentBlock, Implementation, JsonObject, ListToolsResult,
-    PaginatedRequestParams, ServerCapabilities, ServerConfig, Tool, ToolAnnotations,
+    CallToolResponse, Implementation, JsonObject, ListToolsResult, PaginatedRequestParams,
+    ServerCapabilities, ServerConfig, Tool, ToolAnnotations,
 };
 
 /// Committed verbatim capture of the upstream `tools/list` result (card C1
@@ -145,10 +145,19 @@ pub fn fixture_tools() -> Vec<Tool> {
 }
 
 /// The `serve` daemon's MCP handler. `get_info` carries serverInfo +
-/// instructions; `list_tools` serves the verbatim fixture; `call_tool` is an
-/// honest stub until M2.
-#[derive(Clone, Default)]
-pub struct VtrexServer;
+/// instructions; `list_tools` serves the verbatim fixture; `call_tool`
+/// dispatches to the card C3 implementations (src/mcp_tools.rs) against
+/// the daemon's shared state (catalog + data dir).
+#[derive(Clone)]
+pub struct VtrexServer {
+    state: crate::control::AppState,
+}
+
+impl VtrexServer {
+    pub fn new(state: crate::control::AppState) -> Self {
+        Self { state }
+    }
+}
 
 impl ServerHandler for VtrexServer {
     fn get_info(&self) -> ServerConfig {
@@ -173,16 +182,11 @@ impl ServerHandler for VtrexServer {
         request: rmcp::model::CallToolRequestParams,
         _context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
-        Ok(stub_call_result(&request.name).into())
+        let result =
+            crate::mcp_tools::call_tool(&self.state, &request.name, request.arguments.as_ref())
+                .await;
+        Ok(result.into())
     }
-}
-
-/// The stub `tools/call` answer: says plainly that the tool is not wired yet.
-fn stub_call_result(name: &str) -> CallToolResult {
-    CallToolResult::success(vec![ContentBlock::text(format!(
-        "stub: tool '{name}' is not implemented yet — this vtrex-local build serves the \
-         verbatim upstream schema surface (card C1 spike); real implementations land in M2."
-    ))])
 }
 
 /// The stateless server config (card C1 steps 3-4):
@@ -193,6 +197,17 @@ fn stub_call_result(name: &str) -> CallToolResult {
 ///   RUSTSEC-2026-0189 fix. Never call `disable_allowed_hosts()`.
 fn stateless_config() -> StreamableHttpServerConfig {
     StreamableHttpServerConfig::default().with_legacy_session_mode(false)
+}
+
+/// The `/mcp` routes: stateless streamable-HTTP backed by the C3 tool
+/// implementations, sharing the daemon's `AppState` (catalog + data dir).
+pub fn routes(state: crate::control::AppState) -> axum::Router {
+    let service = StreamableHttpService::new(
+        move || Ok(VtrexServer::new(state.clone())),
+        Arc::new(LocalSessionManager::default()),
+        stateless_config(),
+    );
+    axum::Router::new().route_service("/mcp", service)
 }
 
 /// Health payload for `GET /healthz`: information-light status (rev-1 §10 —
@@ -210,19 +225,6 @@ pub fn health_payload() -> serde_json::Value {
         "tools": fixture_tools().len(),
         "corpus": "not loaded — catalog/verify/index land in M1",
     })
-}
-
-/// The MCP surface only: stateless streamable-HTTP at `/mcp`. The live
-/// `/healthz` handler and the `/api/*` control API live in `control.rs`
-/// (card C2 step 6) so the whole app shares one `AppState`; the base
-/// `health_payload` above stays the starting point for the live handler.
-pub fn routes() -> axum::Router {
-    let service = StreamableHttpService::new(
-        || Ok(VtrexServer),
-        Arc::new(LocalSessionManager::default()),
-        stateless_config(),
-    );
-    axum::Router::new().route_service("/mcp", service)
 }
 
 #[cfg(test)]
@@ -314,7 +316,12 @@ mod tests {
 
     #[test]
     fn server_info_reflects_vtrex_local() {
-        let info = VtrexServer.get_info();
+        let state = crate::control::AppState::new(
+            crate::config::Config::default(),
+            std::path::PathBuf::from("/tmp/vtrex-c3-mcp-server-info"),
+            "127.0.0.1:9".to_string(),
+        );
+        let info = VtrexServer::new(state).get_info();
         assert_eq!(info.server_info.name, "vtrex-local");
         assert_eq!(info.server_info.version, env!("CARGO_PKG_VERSION"));
         assert!(info.capabilities.tools.is_some());
@@ -345,14 +352,5 @@ mod tests {
         assert_eq!(payload["tools"], 4);
         assert_eq!(payload["mcp"]["stateless"], true);
         assert!(payload["corpus"].as_str().unwrap().contains("not loaded"));
-    }
-
-    #[test]
-    fn stub_call_result_says_so_plainly() {
-        let result = stub_call_result("search_vault");
-        let text = result.content[0].as_text().unwrap().text.as_str();
-        assert!(text.contains("stub"));
-        assert!(text.contains("search_vault"));
-        assert_ne!(result.is_error, Some(true));
     }
 }

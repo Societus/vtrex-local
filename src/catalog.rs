@@ -72,6 +72,11 @@ pub struct CitationNode {
     /// `held == "true"` in the CSV (explorer: held publications are flagged).
     pub held: bool,
     pub cited_by_count: u64,
+    /// Optional extra column the harness corpus mirrors carry (the public
+    /// Vault page URL of the cited publication). The real torrent CSVs do
+    /// not have it; absent -> None, never invented.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub vault_url: Option<String>,
 }
 
 /// An edges.csv row: source publication cites `cited_designation`, landing
@@ -113,6 +118,12 @@ pub struct Catalog {
     pub nodes: Vec<CitationNode>,
     /// publication id → cited_by_count (nodes.csv `kind == "publication"`).
     pub cited_by: HashMap<String, u64>,
+    /// Every nodes.csv row by `node` key — designation rows AND publication
+    /// rows (the latter with designation/title/held/vault_url filled when
+    /// the file carries them; the real torrent CSVs leave them empty for
+    /// publication rows). C3's get_citations reads citing-publication
+    /// display fields from here.
+    pub node_rows: HashMap<String, CitationNode>,
     pub edges: Vec<Edge>,
     pub report: LoadReport,
 }
@@ -450,6 +461,7 @@ pub fn load(corpus: &Path) -> Result<Catalog, CatalogError> {
     // Citation map: a missing file is a warning, never a hard error.
     let mut nodes: Vec<CitationNode> = Vec::new();
     let mut cited_by: HashMap<String, u64> = HashMap::new();
+    let mut node_rows: HashMap<String, CitationNode> = HashMap::new();
     let mut edges: Vec<Edge> = Vec::new();
     let nodes_path = find_map_file(corpus, "nodes.csv");
     let edges_path = find_map_file(corpus, "edges.csv");
@@ -460,7 +472,7 @@ pub fn load(corpus: &Path) -> Result<Catalog, CatalogError> {
         );
     }
     if let Some(path) = &nodes_path {
-        load_nodes(path, &mut nodes, &mut cited_by, &mut report)?;
+        load_nodes(path, &mut nodes, &mut cited_by, &mut node_rows, &mut report)?;
     }
     if let Some(path) = &edges_path {
         load_edges(path, &mut edges, &mut report)?;
@@ -471,6 +483,7 @@ pub fn load(corpus: &Path) -> Result<Catalog, CatalogError> {
         by_id,
         nodes,
         cited_by,
+        node_rows,
         edges,
         report,
     })
@@ -489,6 +502,7 @@ fn load_nodes(
     path: &Path,
     nodes: &mut Vec<CitationNode>,
     cited_by: &mut HashMap<String, u64>,
+    node_rows: &mut HashMap<String, CitationNode>,
     report: &mut LoadReport,
 ) -> Result<(), CatalogError> {
     let mut reader = csv::ReaderBuilder::new()
@@ -537,9 +551,26 @@ fn load_nodes(
             }
         };
         if kind == "publication" {
-            cited_by.insert(node, cited_by_count);
+            cited_by.insert(node.clone(), cited_by_count);
+            // Publication rows keep their full shape in node_rows (the real
+            // CSVs leave designation/title empty there; harness mirrors fill
+            // them so get_citations can render citing publications).
+            node_rows.insert(
+                node.clone(),
+                CitationNode {
+                    node,
+                    kind,
+                    designation: field(&record, &cols, "designation")
+                        .unwrap_or("")
+                        .to_string(),
+                    title: field(&record, &cols, "title").unwrap_or("").to_string(),
+                    held: field(&record, &cols, "held") == Some("true"),
+                    cited_by_count,
+                    vault_url: non_empty(field(&record, &cols, "vault_url")).map(str::to_string),
+                },
+            );
         } else {
-            nodes.push(CitationNode {
+            let row = CitationNode {
                 node,
                 kind,
                 designation: field(&record, &cols, "designation")
@@ -548,11 +579,19 @@ fn load_nodes(
                 title: field(&record, &cols, "title").unwrap_or("").to_string(),
                 held: field(&record, &cols, "held") == Some("true"),
                 cited_by_count,
-            });
+                vault_url: non_empty(field(&record, &cols, "vault_url")).map(str::to_string),
+            };
+            node_rows.insert(row.node.clone(), row.clone());
+            nodes.push(row);
         }
         report.nodes_loaded += 1;
     }
     Ok(())
+}
+
+/// Trimmed field value, or None when empty (optional-column reads).
+fn non_empty(value: Option<&str>) -> Option<&str> {
+    value.map(str::trim).filter(|v| !v.is_empty())
 }
 
 fn load_edges(
