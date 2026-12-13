@@ -8,7 +8,11 @@
 //! (cli::config_command — masked get/set round-trip of config.toml).
 //! Card C5 (M3) wired the TUI surface: `tui` (tui::command — ratatui
 //! management surface, thin client of the daemon's /api/* control API).
-//! The remaining surfaces (gui/verify/extract/build-index/
+//! Card C6 (M3) wires the GUI surface: `gui` (gui::command — egui/eframe
+//! management surface, compiled ONLY behind the default-off `gui` cargo
+//! feature per spec §4; without the feature the subcommand prints
+//! "built without gui feature" and exits nonzero).
+//! The remaining surfaces (verify/extract/build-index/
 //! install-service) stay C0 stubs that print "not implemented" and exit
 //! 0; real behavior lands in later cards (M1+).
 
@@ -23,6 +27,7 @@ mod extract;
 #[cfg(test)]
 mod fixtures;
 mod fts;
+mod gui;
 mod massguard;
 mod mcp_server;
 mod mcp_tools;
@@ -111,6 +116,12 @@ fn main() -> ExitCode {
         // panel, config summary + edit view, action triggers with
         // progress lines, connect info).
         Ok(Command::Tui) => tui::command(&args[1..]),
+        // C6 (M3): the egui/eframe GUI surface, behind the default-off
+        // `gui` feature (spec §4). Without the feature the subcommand
+        // prints "built without gui feature" + exits nonzero; with it,
+        // the native window opens as a thin client of the daemon's
+        // /api/* control API.
+        Ok(Command::Gui) => gui::command(&args[1..]),
         Ok(command) => {
             // C0 stub: every other non-serve surface prints "not implemented" and exits 0.
             println!("vtrex {}: not implemented", command.name());

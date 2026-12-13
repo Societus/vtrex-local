@@ -28,17 +28,37 @@ repository = "https://base.societus.club/societus/vtrex-local"
 #       untouched by this card. src/tui.rs widens ureq's client use to
 #       the TUI's /api/* calls (same shape as C4's status path); the
 #       daemon's serve path still never executes any of it.
-#   Still to come on allowlist: open;
-#       eframe/egui behind the `gui` feature below.
+#   C6: eframe + open landed BEHIND the `gui` feature (default off) —
+#       the GUI's stack (eframe re-exports egui ^0.35; the glow backend
+#       per spec §1's verified winit+glow path) + `open` for the docs
+#       button's system-browser hand-off. No headless build links any
+#       of it (card constraint 7); with this, every crate the landed
+#       cards (M0-M3) name is on the allowlist. M4 packaging may add
+#       tooling (reported when it lands).
 
 [features]
-# Headless builds (serve/tui/CLI/one-shots) never need this. Empty placeholder
-# at C0; egui/eframe lands behind it in a later card (spec §4). CI builds both
-# variants: default (headless) and --features gui.
-gui = []
+# Headless builds (serve/tui/CLI/one-shots) never need this. C0 left the
+# empty placeholder; C6 (M3) lands the egui/eframe GUI behind it (spec §4:
+# "Those deps sit behind a default-off cargo feature `gui`"). The GUI is the only
+# consumer: with the feature off, `vtrex gui` prints "built without gui
+# feature" and exits nonzero; the default tree contains no eframe/winit/glow
+# at all (card constraint 7 — headless stays lean). CI builds both variants:
+# default (headless) and --features gui.
+gui = ["dep:eframe", "dep:open"]
 
 [dependencies]
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"] }
+# C6 (M3): the GUI's stack, behind the `gui` feature ONLY (spec §1/§4).
+# default-features = false: eframe 0.35's defaults pull the wgpu backend;
+# the spec's verified path is winit + glow, so `glow` is chosen explicitly
+# (x11+wayland for the Linux display backends, accesskit for the a11y
+# story, default_fonts so text renders). egui itself arrives as eframe's
+# re-export (eframe::egui, ^0.35) — one source, no version skew.
+eframe = { version = "0.35.0", default-features = false, features = ["glow", "accesskit", "default_fonts", "wayland", "x11"], optional = true }
+# C6: the "open docs" button — system browser, NO webview (spec §2
+# non-goals, card step 2). Feature-gated with the GUI: only the GUI path
+# ever executes it.
+open = { version = "5.4.5", optional = true }
 crossterm = "0.29.0"
 csv = "1.4.0"
 ratatui = "0.30.2"
