@@ -41,6 +41,7 @@ use crate::config;
 const FETCH_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Why `GET /api/status` could not produce a readiness report.
+#[derive(Debug)]
 enum FetchError {
     /// Nothing answering at the resolved address.
     Unreachable,
@@ -246,6 +247,7 @@ fn key_value(cfg: &config::Config, key: &str) -> Option<String> {
 }
 
 /// Failures of the config CLI surface.
+#[derive(Debug)]
 enum ConfigCliError {
     /// The underlying config load/save failed.
     Config(config::ConfigError),
@@ -419,5 +421,409 @@ pub fn config_command(args: &[String]) -> ExitCode {
             eprintln!("vtrex config: {error}");
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::control;
+    use std::path::PathBuf;
+
+    /// Unique-per-test temp dir (parallel-safe; cleaned at test end).
+    fn tempdir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "vtrex-c4-cli-{tag}-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("tempdir create");
+        dir
+    }
+
+    // --- status -----------------------------------------------------------
+
+    /// The render contract, pinned: every payload field appears in the
+    /// output in its documented shape (the field-for-field mapping).
+    #[test]
+    fn render_status_maps_every_payload_field() {
+        let value = serde_json::json!({
+            "ready": false,
+            "next_action": "build index",
+            "rows": [
+                {"check": "corpus folder", "ready": true, "detail": "/srv/vault (index.csv found)", "next_action": null},
+                {"check": "verified", "ready": true, "detail": "4/4 md files matched", "next_action": null},
+                {"check": "extracted", "ready": true, "detail": "MD tree at /data/md", "next_action": null},
+                {"check": "keyword index", "ready": false, "detail": "not built", "next_action": "build index"},
+                {"check": "semantic (v1.1)", "ready": false, "detail": "planned for v1.1 — no model endpoint configured", "next_action": null},
+                {"check": "mcp server", "ready": true, "detail": "listening at http://127.0.0.1:8420/mcp", "next_action": null}
+            ],
+            "action": {"action": "build-index", "phase": "done", "done": 4, "total": 4, "message": "build-index: 4 pubs indexed", "started_ms": 1, "finished_ms": 2},
+            "environment": {"wayland": false, "x11": false, "headless": true, "recommended_management": "tui"},
+            "mcp_url": "http://127.0.0.1:8420/mcp",
+            "version": "0.1.0"
+        });
+        let rendered = render_status("127.0.0.1:8420", &value);
+        // Header: dialed address + the payload's version.
+        assert!(rendered.contains("vtrex status — daemon http://127.0.0.1:8420 (vtrex 0.1.0)"));
+        // Rows: ✓/✗ per ready, check + detail verbatim.
+        assert!(rendered.contains("  ✓ corpus folder: /srv/vault (index.csv found)"));
+        assert!(rendered.contains("  ✓ verified: 4/4 md files matched"));
+        assert!(rendered.contains("  ✓ extracted: MD tree at /data/md"));
+        assert!(rendered.contains("  ✗ keyword index: not built"));
+        assert!(rendered
+            .contains("  ✗ semantic (v1.1): planned for v1.1 — no model endpoint configured"));
+        assert!(rendered.contains("  ✓ mcp server: listening at http://127.0.0.1:8420/mcp"));
+        // Per-row next actions: only the rows that carry one get a line.
+        assert_eq!(rendered.matches("    next: build index").count(), 1);
+        // Summary: ready + the gating next action.
+        assert!(rendered.contains("ready: false — next action: build index"));
+        // Action progress: the counts.
+        assert!(rendered.contains("action: build-index — done (4/4) — build-index: 4 pubs indexed"));
+        // Environment + mcp url.
+        assert!(rendered.contains("environment: headless — recommended management: tui"));
+        assert!(rendered.contains("mcp url: http://127.0.0.1:8420/mcp"));
+
+        // A fully ready daemon: no next-action segment, idle action line.
+        let ready = serde_json::json!({
+            "ready": true,
+            "next_action": null,
+            "rows": [{"check": "corpus folder", "ready": true, "detail": "ok", "next_action": null}],
+            "action": {"action": null, "phase": "idle", "done": 0, "total": 0, "message": "no action run yet"},
+            "environment": {"headless": true, "recommended_management": "tui"},
+            "mcp_url": "http://127.0.0.1:8420/mcp",
+            "version": "0.1.0"
+        });
+        let rendered = render_status("127.0.0.1:8420", &ready);
+        assert!(rendered.contains("ready: true"));
+        assert!(!rendered.contains("next action:"));
+        assert!(rendered.contains("action: none — idle (0/0) — no action run yet"));
+    }
+
+    /// ACCEPTANCE: status against a RUNNING daemon on the synthetic 2×2
+    /// fixture corpus — verify → extract → build-index through the
+    /// control API, then the CLI's fetch path (ureq) against the live
+    /// server, field-for-field against the same endpoint via the
+    /// hand-rolled test client.
+    #[test]
+    fn status_field_for_field_against_a_running_daemon_on_the_fixture_corpus() {
+        let root = tempdir("status-e2e");
+        let fixture = crate::fixtures::generate(&root).expect("generate 2x2 fixture");
+        let config = config::Config {
+            corpus_path: fixture.corpus.display().to_string(),
+            ..Default::default()
+        };
+        let state =
+            control::AppState::new(config, fixture.data_dir.clone(), "127.0.0.1:9".to_string());
+        let (base, _runtime) = control::tests::spawn_test_server(state);
+
+        // Drive the corpus to ready through the control API.
+        for action in ["verify", "extract", "build-index"] {
+            let (status, body) =
+                control::tests::http("POST", &base, &format!("/api/{action}"), None);
+            assert_eq!(status, 202, "{action} accepted: {body}");
+            let value = control::tests::wait_phase(&base, std::time::Duration::from_secs(60));
+            assert_eq!(
+                value["action"]["phase"], "done",
+                "{action} finished: {value}"
+            );
+        }
+
+        // The CLI's fetch path (ureq) vs the same endpoint via the
+        // hand-rolled client: identical payloads (single source of truth).
+        let addr = base.strip_prefix("http://").expect("http base");
+        let payload = fetch_status(addr).expect("fetch_status against the live daemon");
+        let (status, body) = control::tests::http("GET", &base, "/api/status", None);
+        assert_eq!(status, 200);
+        let reference = control::tests::json_of(&body);
+        assert_eq!(
+            payload, reference,
+            "the ureq path sees the same payload as the test client"
+        );
+
+        // Field-for-field: the render maps every payload field.
+        let rendered = render_status(addr, &payload);
+        let rows = payload["rows"].as_array().expect("rows");
+        assert_eq!(rows.len(), 6, "the six §7a rows");
+        for row in rows {
+            let check = row["check"].as_str().expect("check");
+            let ready = row["ready"].as_bool().expect("ready");
+            let detail = row["detail"].as_str().expect("detail");
+            let mark = if ready { '✓' } else { '✗' };
+            assert!(
+                rendered.contains(&format!("  {mark} {check}: {detail}")),
+                "row rendered: {check} — output:\n{rendered}"
+            );
+            if let Some(next) = row["next_action"].as_str() {
+                assert!(
+                    rendered.contains(&format!("    next: {next}")),
+                    "next action rendered: {next}"
+                );
+            }
+        }
+        // Fully ready after the three actions; the summary + counts lines
+        // carry the payload's own values.
+        assert_eq!(
+            payload["ready"], true,
+            "fixture corpus fully ready: {payload}"
+        );
+        assert!(rendered.contains("ready: true"));
+        let action = &payload["action"];
+        assert!(rendered.contains(&format!(
+            "action: {} — {} ({}/{}) — {}",
+            action["action"].as_str().expect("action name"),
+            action["phase"].as_str().expect("phase"),
+            action["done"].as_u64().expect("done"),
+            action["total"].as_u64().expect("total"),
+            action["message"].as_str().expect("message"),
+        )));
+        assert!(rendered.contains(&format!(
+            "mcp url: {}",
+            payload["mcp_url"].as_str().expect("mcp_url")
+        )));
+        assert!(rendered.contains(&format!(
+            "(vtrex {})",
+            payload["version"].as_str().expect("version")
+        )));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Daemon down → the card's actionable error, and fetch_status says
+    /// Unreachable (the command maps that to exit 1).
+    #[test]
+    fn status_reports_unreachable_when_no_daemon_listens() {
+        let port = {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+            listener.local_addr().expect("addr").port()
+        };
+        let addr = format!("127.0.0.1:{port}");
+        match fetch_status(&addr) {
+            Err(FetchError::Unreachable) => {}
+            other => panic!("expected Unreachable at {addr}, got {other:?}"),
+        }
+        let message = unreachable_message(&addr);
+        assert!(
+            message.contains("daemon not running — start with `vtrex serve`"),
+            "the card's wording, verbatim: {message}"
+        );
+        assert!(
+            message.contains(&addr),
+            "the tried address is named: {message}"
+        );
+    }
+
+    // --- config -----------------------------------------------------------
+
+    /// ACCEPTANCE: config round-trips — every non-secret key survives
+    /// set → get, and the persisted struct matches what the daemon's own
+    /// load path would read.
+    #[test]
+    fn config_round_trip_get_set_get() {
+        let dir = tempdir("roundtrip");
+        let path = dir.join("config.toml");
+        config_set(&path, "corpus_path", "/srv/c4-vault").expect("set corpus_path");
+        assert_eq!(
+            config_show_key(&path, "corpus_path").expect("get"),
+            "corpus_path = /srv/c4-vault\n"
+        );
+        config_set(&path, "management", "gui").expect("set management");
+        assert_eq!(
+            config_show_key(&path, "management").expect("get"),
+            "management = gui\n"
+        );
+        config_set(&path, "search_mode", "scan").expect("set search_mode");
+        assert_eq!(
+            config_show_key(&path, "search_mode").expect("get"),
+            "search_mode = scan\n"
+        );
+        config_set(&path, "families", "Fam A, Fam B").expect("set families");
+        assert_eq!(
+            config_show_key(&path, "families").expect("get"),
+            "families = Fam A, Fam B\n"
+        );
+        config_set(&path, "model.base_url", "http://127.0.0.1:1234/v1").expect("set base_url");
+        assert_eq!(
+            config_show_key(&path, "model.base_url").expect("get"),
+            "model.base_url = http://127.0.0.1:1234/v1\n"
+        );
+        config_set(&path, "model.model", "fixture-model").expect("set model");
+        assert_eq!(
+            config_show_key(&path, "model.model").expect("get"),
+            "model.model = fixture-model\n"
+        );
+        config_set(&path, "mcp.bind", "100.69.81.92").expect("set bind");
+        assert_eq!(
+            config_show_key(&path, "mcp.bind").expect("get"),
+            "mcp.bind = 100.69.81.92\n"
+        );
+        config_set(&path, "mcp.port", "9420").expect("set port");
+        assert_eq!(
+            config_show_key(&path, "mcp.port").expect("get"),
+            "mcp.port = 9420\n"
+        );
+
+        // The persisted struct matches the daemon's load path.
+        let loaded = config::load_from(&path).expect("load");
+        assert_eq!(loaded.corpus_path, "/srv/c4-vault");
+        assert_eq!(loaded.management, config::Management::Gui);
+        assert_eq!(loaded.search_mode, config::SearchMode::Scan);
+        assert_eq!(
+            loaded.families,
+            vec!["Fam A".to_string(), "Fam B".to_string()]
+        );
+        assert_eq!(loaded.model.base_url, "http://127.0.0.1:1234/v1");
+        assert_eq!(loaded.model.model, "fixture-model");
+        assert_eq!(loaded.mcp.bind, "100.69.81.92");
+        assert_eq!(loaded.mcp.port, 9420);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// ACCEPTANCE: key masking — secrets show `<set>`/`<unset>`, never
+    /// the value, in every output path; the real values live only in the
+    /// 0600 file.
+    #[test]
+    fn config_masks_secrets_in_every_output_path() {
+        let dir = tempdir("mask");
+        let path = dir.join("config.toml");
+        // set: the confirmation masks too.
+        let confirmation = config_set(&path, "model.api_key", "c4-fixture-key").expect("set key");
+        assert_eq!(confirmation, "model.api_key = <set>\n");
+        let confirmation =
+            config_set(&path, "mcp.auth_token", "c4-fixture-token").expect("set token");
+        assert_eq!(confirmation, "mcp.auth_token = <set>\n");
+        // get-all: set-ness only.
+        let all = config_show_all(&path).expect("show all");
+        assert!(all.contains("model.api_key = <set>"));
+        assert!(all.contains("mcp.auth_token = <set>"));
+        assert!(
+            !all.contains("c4-fixture-key"),
+            "the api key must never print: {all}"
+        );
+        assert!(
+            !all.contains("c4-fixture-token"),
+            "the token must never print: {all}"
+        );
+        // get-one: same.
+        assert_eq!(
+            config_show_key(&path, "model.api_key").expect("get key"),
+            "model.api_key = <set>\n"
+        );
+        assert_eq!(
+            config_show_key(&path, "mcp.auth_token").expect("get token"),
+            "mcp.auth_token = <set>\n"
+        );
+        // The real values live only on disk, at 0600.
+        let text = std::fs::read_to_string(&path).expect("read file");
+        assert!(text.contains("c4-fixture-key"));
+        assert!(text.contains("c4-fixture-token"));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&path).expect("meta").permissions().mode();
+            assert_eq!(mode & 0o777, 0o600, "config.toml must be 0600");
+        }
+        // Clearing a secret shows <unset>.
+        config_set(&path, "model.api_key", "").expect("clear key");
+        assert_eq!(
+            config_show_key(&path, "model.api_key").expect("get cleared"),
+            "model.api_key = <unset>\n"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// One field changes; everything else in the file survives the round
+    /// trip (no clobber).
+    #[test]
+    fn config_set_changes_one_field_and_preserves_the_rest() {
+        let dir = tempdir("clobber");
+        let path = dir.join("config.toml");
+        let seed = config::Config {
+            corpus_path: "/srv/c4-vault".to_string(),
+            management: config::Management::Gui,
+            families: vec!["Fam A".to_string(), "Fam B".to_string()],
+            search_mode: config::SearchMode::Scan,
+            model: config::ModelEndpoint {
+                base_url: "http://127.0.0.1:1234/v1".to_string(),
+                model: "fixture-model".to_string(),
+                api_key: "c4-clobber-key".to_string(),
+            },
+            mcp: config::McpConfig {
+                bind: "100.69.81.92".to_string(),
+                port: 9420,
+                auth_token: String::new(),
+            },
+        };
+        config::save_to(&seed, &path).expect("seed");
+
+        config_set(&path, "corpus_path", "/other/vault").expect("set corpus_path");
+        let loaded = config::load_from(&path).expect("load");
+        assert_eq!(loaded.corpus_path, "/other/vault", "the one field changed");
+        assert_eq!(loaded.management, seed.management);
+        assert_eq!(loaded.families, seed.families);
+        assert_eq!(loaded.search_mode, seed.search_mode);
+        assert_eq!(loaded.model, seed.model, "the secret survived untouched");
+        assert_eq!(loaded.mcp, seed.mcp);
+
+        // The families list form.
+        config_set(&path, "families", "Fam C, Fam D").expect("set families");
+        let loaded = config::load_from(&path).expect("load");
+        assert_eq!(
+            loaded.families,
+            vec!["Fam C".to_string(), "Fam D".to_string()]
+        );
+        assert_eq!(loaded.corpus_path, "/other/vault", "still no clobber");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Bad values are rejected before anything is written; the file on
+    /// disk is byte-identical afterwards.
+    #[test]
+    fn config_set_rejects_bad_values_without_saving() {
+        let dir = tempdir("invalid");
+        let path = dir.join("config.toml");
+        config_set(&path, "corpus_path", "/srv/c4-vault").expect("seed");
+        let before = std::fs::read_to_string(&path).expect("read");
+
+        // Type errors.
+        let error = config_set(&path, "mcp.port", "abc").unwrap_err();
+        assert!(format!("{error}").contains("expected a number"), "{error}");
+        let error = config_set(&path, "management", "console").unwrap_err();
+        assert!(
+            format!("{error}").contains("expected \"tui\" or \"gui\""),
+            "{error}"
+        );
+        let error = config_set(&path, "search_mode", "elastic").unwrap_err();
+        assert!(
+            format!("{error}").contains("expected \"fts5\" or \"scan\""),
+            "{error}"
+        );
+        // Validate-after-mutate errors (port 0, bad base_url shape).
+        let error = config_set(&path, "mcp.port", "0").unwrap_err();
+        assert!(format!("{error}").contains("config invalid"), "{error}");
+        let error = config_set(&path, "model.base_url", "127.0.0.1:1234").unwrap_err();
+        assert!(format!("{error}").contains("config invalid"), "{error}");
+
+        // Nothing was saved through any failed attempt.
+        let after = std::fs::read_to_string(&path).expect("read");
+        assert_eq!(before, after, "a rejected set must not touch the file");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Unknown keys error with the valid-key list (get and set).
+    #[test]
+    fn config_unknown_keys_error_with_the_valid_list() {
+        let dir = tempdir("unknown");
+        let path = dir.join("config.toml");
+        let error = config_show_key(&path, "corpus").unwrap_err();
+        let text = format!("{error}");
+        assert!(text.contains("unknown config key 'corpus'"), "{text}");
+        assert!(
+            text.contains("corpus_path"),
+            "the error lists the valid keys: {text}"
+        );
+        let error = config_set(&path, "nope", "x").unwrap_err();
+        assert!(format!("{error}").contains("unknown config key 'nope'"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

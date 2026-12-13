@@ -704,7 +704,10 @@ fn run_action(state: AppState, action: &str) -> Result<String, String> {
 }
 
 #[cfg(test)]
-mod tests {
+// pub(crate) for cross-module test reuse (C4: cli.rs's status test drives
+// the live daemon through these helpers instead of duplicating the
+// scaffolding). Test builds only — zero production impact.
+pub(crate) mod tests {
     use super::*;
 
     /// Hand-rolled HTTP/1.1 client (loopback, `Connection: close`) — no
