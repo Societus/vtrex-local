@@ -1238,3 +1238,347 @@ fn run(addr: &str) -> ExitCode {
         Err(_) => ExitCode::FAILURE, // the chained hook already printed the panic
     }
 }
+// ---------------------------------------------------------------------------
+// Tests
+// ---------------------------------------------------------------------------
+//
+// Card step 2 (single source of truth) + the card's acceptance round-trip.
+// Everything here drives the SAME code paths the live TUI uses: the ureq
+// client functions (get_json/put_config) against a real spawned daemon, and
+// the pure model/render layer. TestBackend means no terminal is involved
+// (card step 4's requirement, proven early).
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::control;
+    use ratatui::backend::TestBackend;
+    use ratatui::Terminal;
+    use std::fs;
+    use std::path::PathBuf;
+
+    /// Unique-per-test temp dir (parallel-safe; cleaned at test end).
+    fn tempdir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "vtrex-c5-{tag}-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("tempdir create");
+        dir
+    }
+
+    /// Render the model into a TestBackend buffer and return the text —
+    /// no terminal, no TTY (card step 4).
+    fn render_text(model: &TuiModel, width: u16, height: u16) -> String {
+        let backend = TestBackend::new(width, height);
+        let mut terminal = Terminal::new(backend).expect("terminal");
+        terminal.draw(|frame| render(model, frame)).expect("draw");
+        let buffer = terminal.backend().buffer();
+        let width = buffer.area.width as usize;
+        let mut out = String::new();
+        for y in 0..buffer.area.height as usize {
+            for x in 0..width {
+                out.push_str(buffer.content[y * width + x].symbol());
+            }
+            out.push('\n');
+        }
+        out
+    }
+
+    /// A status payload in the daemon's exact shape (C4's reference).
+    fn status_payload() -> Value {
+        serde_json::json!({
+            "ready": false,
+            "next_action": "build index",
+            "rows": [
+                {"check": "corpus folder", "ready": true, "detail": "/srv/vault (index.csv found)", "next_action": null},
+                {"check": "verified", "ready": true, "detail": "4/4 md files matched", "next_action": null},
+                {"check": "extracted", "ready": true, "detail": "MD tree at /data/md", "next_action": null},
+                {"check": "keyword index", "ready": false, "detail": "not built", "next_action": "build index"},
+                {"check": "semantic (v1.1)", "ready": false, "detail": "planned for v1.1", "next_action": null},
+                {"check": "mcp server", "ready": true, "detail": "listening at http://127.0.0.1:8420/mcp", "next_action": null}
+            ],
+            "action": {"action": "build-index", "phase": "done", "done": 4, "total": 4, "message": "build-index: 4 pubs indexed", "started_ms": 1, "finished_ms": 2},
+            "environment": {"headless": true, "recommended_management": "tui"},
+            "mcp_url": "http://127.0.0.1:8420/mcp",
+            "version": "0.1.0"
+        })
+    }
+
+    // --- card step 2: single source of truth ------------------------------
+
+    /// The status payload maps into the model field for field — the model
+    /// adds nothing the payload does not carry (except the derived docs
+    /// pointer, reported in the step-1 ledger).
+    #[test]
+    fn status_payload_maps_into_the_model_field_for_field() {
+        let mut model = TuiModel::new("127.0.0.1:8420");
+        model.apply(Update::Status(Ok(status_payload())));
+
+        assert_eq!(model.version.as_deref(), Some("0.1.0"));
+        assert_eq!(model.ready, Some(false));
+        assert_eq!(model.next_action.as_deref(), Some("build index"));
+        assert_eq!(model.mcp_url.as_deref(), Some("http://127.0.0.1:8420/mcp"));
+        assert_eq!(model.status_error, None);
+        // The docs pointer is derived from the daemon's address (spec §4
+        // architecture: GET /docs; the route lands with a later card).
+        assert_eq!(model.docs_url, "http://127.0.0.1:8420/docs");
+
+        let rows = &model.rows;
+        assert_eq!(rows.len(), 6, "the six §7a rows");
+        let expected = [
+            ("corpus folder", true, "/srv/vault (index.csv found)", None),
+            ("verified", true, "4/4 md files matched", None),
+            ("extracted", true, "MD tree at /data/md", None),
+            ("keyword index", false, "not built", Some("build index")),
+            ("semantic (v1.1)", false, "planned for v1.1", None),
+            (
+                "mcp server",
+                true,
+                "listening at http://127.0.0.1:8420/mcp",
+                None,
+            ),
+        ];
+        for (row, (check, ready, detail, next)) in rows.iter().zip(expected) {
+            assert_eq!(row.check, check);
+            assert_eq!(row.ready, ready);
+            assert_eq!(row.detail, detail);
+            assert_eq!(row.next_action.as_deref(), next);
+        }
+
+        let action = &model.action;
+        assert_eq!(action.action.as_deref(), Some("build-index"));
+        assert_eq!(action.phase, "done");
+        assert_eq!(action.done, 4);
+        assert_eq!(action.total, 4);
+        assert_eq!(action.message, "build-index: 4 pubs indexed");
+    }
+
+    /// THE single-source-of-truth proof: with the daemon running and a
+    /// config.toml on disk telling a different story (the exact state C4's
+    /// direct-file `config set` leaves a running daemon in), the TUI's data
+    /// path reports the DAEMON's view — never the file's.
+    #[test]
+    fn single_source_of_truth_the_tui_sees_the_daemon_not_the_file() {
+        let root = tempdir("ssot");
+        let data_dir = root.join("data");
+        fs::create_dir_all(&data_dir).expect("data dir");
+
+        // The running daemon's truth: /daemon/view.
+        let config = config::Config {
+            corpus_path: "/daemon/view".to_string(),
+            ..Default::default()
+        };
+        let state = control::AppState::new(config, data_dir.clone(), "127.0.0.1:9".to_string());
+        let (base, _runtime) = control::tests::spawn_test_server(state);
+        let addr = base.strip_prefix("http://").expect("http base");
+
+        // A C4-style direct-file write lands on disk: /file/view. The
+        // daemon's in-memory config is untouched — and is the truth.
+        let file_config = config::Config {
+            corpus_path: "/file/view".to_string(),
+            ..Default::default()
+        };
+        config::save_to(&file_config, &data_dir.join("config.toml")).expect("file write");
+
+        // The TUI's read path: GET /api/config reports the daemon's view.
+        let agent = agent();
+        let from_api = get_json(&agent, addr, "/api/config").expect("api read");
+        assert_eq!(
+            from_api["corpus_path"].as_str(),
+            Some("/daemon/view"),
+            "the API — and only the API — is the TUI's source: {from_api}"
+        );
+
+        // Same for the status rows: the corpus row names the daemon's path.
+        let status = get_json(&agent, addr, "/api/status").expect("status read");
+        let rows = status["rows"].as_array().expect("rows");
+        let corpus_row = rows
+            .iter()
+            .find(|r| r["check"].as_str() == Some("corpus folder"))
+            .expect("corpus row");
+        let detail = corpus_row["detail"].as_str().expect("detail");
+        assert!(
+            detail.contains("/daemon/view"),
+            "daemon path in row: {detail}"
+        );
+        assert!(
+            !detail.contains("/file/view"),
+            "file path must not leak: {detail}"
+        );
+
+        // And the model, built from that payload, carries it.
+        let mut model = TuiModel::new(addr);
+        model.apply(Update::Config(Ok(from_api)));
+        assert_eq!(
+            model.config_summary.expect("summary").corpus_path,
+            "/daemon/view"
+        );
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// Daemon down → the client path yields the card's verbatim wording
+    /// (single source: cli::unreachable_message — the same string
+    /// `vtrex status` prints).
+    #[test]
+    fn unreachable_daemon_renders_the_cards_wording() {
+        let port = {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+            listener.local_addr().expect("addr").port()
+        };
+        let addr = format!("127.0.0.1:{port}");
+        let agent = agent();
+        let error = get_json(&agent, &addr, "/api/config").unwrap_err();
+        assert_eq!(error, cli::unreachable_message(&addr));
+        assert!(error.contains("daemon not running — start with `vtrex serve`"));
+    }
+
+    // --- card constraint 11: secrets render as set-ness only --------------
+
+    #[test]
+    fn secrets_render_as_setness_only_never_a_value() {
+        let mut model = TuiModel::new("127.0.0.1:8420");
+        model.view = View::Config;
+        model.apply(Update::Config(Ok(serde_json::json!({
+            "corpus_path": "/srv/vault",
+            "management": "tui",
+            "families": [],
+            "search_mode": "fts5",
+            "model": {"base_url": "http://127.0.0.1:1234/v1", "model": "fixture-model", "api_key": config::PUT_PRESERVE},
+            "mcp": {"bind": "127.0.0.1", "port": 8420, "auth_token": ""}
+        }))));
+
+        // Sentinel → <set>; empty → <unset>. (Field indices: 5 =
+        // model.api_key, 8 = mcp.auth_token — the FIELDS order.)
+        assert_eq!(field_value(&model, 5), "<set>");
+        assert_eq!(field_value(&model, 8), "<unset>");
+
+        let text = render_text(&model, 80, 24);
+        assert!(text.contains("model.api_key = <set>"), "{text}");
+        assert!(text.contains("mcp.auth_token = <unset>"), "{text}");
+
+        // Adversarial: even if a non-sentinel value ever reached the
+        // display path, it renders as <set> — never the raw value.
+        let mut leaky = TuiModel::new("127.0.0.1:8420");
+        leaky.view = View::Config;
+        leaky.apply(Update::Config(Ok(serde_json::json!({
+            "corpus_path": "/srv/vault",
+            "management": "tui",
+            "families": [],
+            "search_mode": "fts5",
+            "model": {"base_url": "", "model": "", "api_key": "c5-adv-marker-9e2b"},
+            "mcp": {"bind": "127.0.0.1", "port": 8420, "auth_token": "raw-token-leak"}
+        }))));
+        assert_eq!(field_value(&leaky, 5), "<set>");
+        assert_eq!(field_value(&leaky, 8), "<set>");
+        let text = render_text(&leaky, 80, 24);
+        assert!(
+            !text.contains("raw-token-leak"),
+            "token must never render: {text}"
+        );
+        assert!(
+            !text.contains("c5-adv-marker-9e2b"),
+            "key value must never render: {text}"
+        );
+
+        // Secret input is masked while typing (the edit line shows
+        // bullets, never the keystrokes).
+        leaky.config_state.selected = 5;
+        leaky.config_state.begin(""); // secret → empty pre-fill
+        for c in "typed-key".chars() {
+            leaky.config_state.input.push(c);
+        }
+        let text = render_text(&leaky, 80, 24);
+        assert!(
+            !text.contains("typed-key"),
+            "typed secret must not render: {text}"
+        );
+        assert!(text.contains(&"•".repeat(9)), "bullets must render: {text}");
+    }
+
+    // --- the card's acceptance: config round-trip via PUT /api/config ------
+
+    /// The TUI's config view round-trips through the daemon's own PUT:
+    /// read the masked config → stage edits through the view's state
+    /// machine → build the PUT body (sentinels preserved) → write via the
+    /// TUI's client → read back: the edits persisted, the stored secret
+    /// survived untouched (only on disk, at 0600).
+    #[test]
+    fn config_round_trip_through_the_tui_config_view_via_put() {
+        let root = tempdir("put-roundtrip");
+        let data_dir = root.join("data");
+        fs::create_dir_all(&data_dir).expect("data dir");
+
+        // The daemon starts with a config that carries a secret.
+        let config = config::Config {
+            corpus_path: "/c5/seed".to_string(),
+            model: config::ModelEndpoint {
+                base_url: "http://127.0.0.1:1234/v1".to_string(),
+                model: "fixture-model".to_string(),
+                api_key: "c5-seed-marker-7f3a".to_string(),
+            },
+            ..Default::default()
+        };
+        let state = control::AppState::new(config, data_dir.clone(), "127.0.0.1:9".to_string());
+        let (base, _runtime) = control::tests::spawn_test_server(state);
+        let addr = base.strip_prefix("http://").expect("http base");
+        let agent = agent();
+
+        // The TUI's read path: the masked view carries the sentinel.
+        let masked = get_json(&agent, addr, "/api/config").expect("read");
+        assert_eq!(masked["model"]["api_key"], config::PUT_PRESERVE);
+
+        // The config view: stage edits through its own state machine
+        // (corpus_path + management; the secret field stays untouched).
+        let mut model = TuiModel::new(addr);
+        model.apply(Update::Config(Ok(masked)));
+        model.config_state.selected = 0; // corpus_path
+        model.config_state.begin("/c5/seed");
+        model.config_state.input = "/c5/new-vault".to_string();
+        model.config_state.commit();
+        model.config_state.selected = 1; // management
+        model.config_state.begin("tui");
+        model.config_state.input = "gui".to_string();
+        model.config_state.commit();
+        assert_eq!(model.config_state.staged.len(), 2);
+
+        // The PUT body: the masked GET as the base, edits applied, the
+        // untouched secret echoed back as the preserve sentinel.
+        let body = build_put_body(
+            &model.config.clone().expect("config"),
+            &model.config_state.staged,
+        )
+        .expect("build body");
+        assert_eq!(body["model"]["api_key"], config::PUT_PRESERVE);
+        assert_eq!(body["corpus_path"], "/c5/new-vault");
+        assert_eq!(body["management"], "gui");
+
+        // The TUI's write path.
+        let saved = put_config(&agent, addr, &body).expect("put");
+        assert_eq!(saved["saved"], true, "{saved}");
+
+        // Read back through the same path: the edits persisted, the
+        // secret still masked.
+        let after = get_json(&agent, addr, "/api/config").expect("reread");
+        assert_eq!(after["corpus_path"], "/c5/new-vault");
+        assert_eq!(after["management"], "gui");
+        assert_eq!(after["model"]["api_key"], config::PUT_PRESERVE);
+
+        // The real secret survived the round trip — it lives only in the
+        // 0600 file (the daemon's own save path, same as C4's assertion).
+        let path = data_dir.join("config.toml");
+        let loaded = config::load_from(&path).expect("load file");
+        assert_eq!(loaded.corpus_path, "/c5/new-vault");
+        assert_eq!(loaded.management, config::Management::Gui);
+        assert_eq!(loaded.model.api_key, "c5-seed-marker-7f3a");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(&path).expect("meta").permissions().mode();
+            assert_eq!(mode & 0o777, 0o600, "config.toml must stay 0600");
+        }
+        let _ = fs::remove_dir_all(&root);
+    }
+}
