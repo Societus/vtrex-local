@@ -1697,4 +1697,719 @@ mod tests {
         }
         cleanup(&root);
     }
+
+    // -- step 5: filters, phrase integrity, designation matching, edition
+    //    grouping, read paging, citation graph — synthetic fixtures only,
+    //    no network, no corpus data.
+
+    /// Full-column row spec — the filter/edition/pagination tests need
+    /// catalog variation the fixed glyph fixtures can't express.
+    struct ToolRow {
+        id: String,
+        designation: String,
+        title: String,
+        edition_date: String,
+        status: String,
+        branch: String,
+        pub_type: String,
+        family: String,
+        group: String,
+        body: String,
+    }
+
+    impl ToolRow {
+        fn new(id: &str, designation: &str, title: &str, body: &str) -> Self {
+            Self {
+                id: id.to_string(),
+                designation: designation.to_string(),
+                title: title.to_string(),
+                edition_date: "2020-01-01".to_string(),
+                status: "active".to_string(),
+                branch: "army".to_string(),
+                pub_type: "FM".to_string(),
+                family: "glyph".to_string(),
+                group: "G".to_string(),
+                body: body.to_string(),
+            }
+        }
+    }
+
+    /// tool_env with per-row catalog columns and an optional
+    /// citation-map/{nodes,edges}.csv pair for the citation-graph test.
+    fn tool_env_rows(
+        root: &Path,
+        rows: &[ToolRow],
+        citation_map: Option<(&str, &str)>,
+    ) -> AppState {
+        let corpus = root.join("corpus");
+        let data_dir = root.join("data");
+        std::fs::create_dir_all(corpus.join("MD").join("glyph")).expect("MD dir");
+        std::fs::create_dir_all(&data_dir).expect("data dir");
+
+        let mut csv = String::from(HEADER);
+        csv.push('\n');
+        for row in rows {
+            let zip_rel = format!("MD/glyph/{}.zip", row.id);
+            let file = std::fs::File::create(corpus.join(&zip_rel)).expect("zip create");
+            let mut writer = zip::ZipWriter::new(file);
+            let options = zip::write::FileOptions::<()>::default()
+                .compression_method(zip::CompressionMethod::Deflated);
+            writer
+                .start_file(format!("{}.md", row.id), options)
+                .expect("start_file");
+            writer.write_all(row.body.as_bytes()).expect("write body");
+            writer.finish().expect("finish zip");
+            let sha = sha256_hex(row.body.as_bytes());
+            csv.push_str(&format!(
+                "{},{},{},{},{},glyph,{},{},{},{},,,{}/{id}.md,,,{sha}\n",
+                row.id,
+                row.designation,
+                row.title,
+                row.edition_date,
+                row.status,
+                row.branch,
+                row.pub_type,
+                row.family,
+                row.group,
+                zip_rel,
+                id = row.id,
+                sha = sha
+            ));
+        }
+        std::fs::write(corpus.join("index.csv"), csv).expect("index.csv");
+        if let Some((nodes, edges)) = citation_map {
+            let map_dir = corpus.join("citation-map");
+            std::fs::create_dir_all(&map_dir).expect("citation-map dir");
+            std::fs::write(map_dir.join("nodes.csv"), nodes).expect("nodes.csv");
+            std::fs::write(map_dir.join("edges.csv"), edges).expect("edges.csv");
+        }
+
+        let catalog = catalog::load(&corpus).expect("catalog load");
+        assert_eq!(catalog.pubs.len(), rows.len(), "every row loaded");
+        crate::extract::extract(&corpus, &data_dir, &catalog, &[], |_, _| {}).expect("extract");
+        fts::build(&data_dir, &catalog, &[], |_, _| {}).expect("fts build");
+
+        AppState::new(
+            config::Config {
+                corpus_path: corpus.display().to_string(),
+                ..config::Config::default()
+            },
+            data_dir,
+            "127.0.0.1:0".to_string(),
+        )
+    }
+
+    /// A tool call expected to answer `isError`; returns its text.
+    fn call_err(state: &AppState, tool: &str, arguments: serde_json::Value) -> String {
+        let runtime = tokio::runtime::Runtime::new().expect("runtime");
+        let result = runtime
+            .block_on(call_tool(state, tool, arguments.as_object()))
+            .clone();
+        assert_eq!(result.is_error, Some(true), "{tool} should have errored");
+        let mut text = String::new();
+        for block in &result.content {
+            if let Some(content) = block.as_text() {
+                text.push_str(&content.text);
+            }
+        }
+        text
+    }
+
+    #[test]
+    fn catalog_filters_narrow_the_browse_set() {
+        let root = tempdir("filters");
+        let mut navy = ToolRow::new(
+            "pub_navy",
+            "NTTP 1-01",
+            "Navy Tactics",
+            "Naval doctrine text.",
+        );
+        navy.edition_date = "2015-06-01".to_string();
+        navy.status = "superseded".to_string();
+        navy.branch = "navy".to_string();
+        navy.pub_type = "NTTP".to_string();
+        navy.family = "tactics".to_string();
+        navy.group = "Naval Doctrine".to_string();
+        let mut support = ToolRow::new("pub_support", "ATP 4-0", "Army Support", "Supply text.");
+        support.edition_date = "2010-01-01".to_string();
+        support.pub_type = "ATP".to_string();
+        support.family = "sustainment".to_string();
+        support.group = "Supply".to_string();
+        let doctrine = ToolRow::new("pub_doctrine", "FM 7-0", "Army Fitness", "Fitness text.");
+        let state = tool_env_rows(&root, &[navy, support, doctrine], None);
+
+        // Exact catalog columns narrow the set.
+        let hits = call(
+            &state,
+            "search_vault",
+            serde_json::json!({"branch": "navy"}),
+        );
+        assert!(hits.contains("pub_navy"), "{hits}");
+        assert!(
+            !hits.contains("pub_support") && !hits.contains("pub_doctrine"),
+            "{hits}"
+        );
+
+        let hits = call(
+            &state,
+            "search_vault",
+            serde_json::json!({"status": "superseded"}),
+        );
+        assert!(hits.contains("pub_navy"), "{hits}");
+        assert!(
+            !hits.contains("pub_support") && !hits.contains("pub_doctrine"),
+            "{hits}"
+        );
+
+        let hits = call(
+            &state,
+            "search_vault",
+            serde_json::json!({"pub_type": "ATP"}),
+        );
+        assert!(hits.contains("pub_support"), "{hits}");
+        assert!(
+            !hits.contains("pub_navy") && !hits.contains("pub_doctrine"),
+            "{hits}"
+        );
+
+        // category maps onto the family column.
+        let hits = call(
+            &state,
+            "search_vault",
+            serde_json::json!({"category": "sustainment"}),
+        );
+        assert!(hits.contains("pub_support"), "{hits}");
+        assert!(
+            !hits.contains("pub_navy") && !hits.contains("pub_doctrine"),
+            "{hits}"
+        );
+
+        // function is best-effort onto family/group — and an unknown
+        // function matches nothing, never a fake taxonomy.
+        let hits = call(
+            &state,
+            "search_vault",
+            serde_json::json!({"function": "sustainment"}),
+        );
+        assert!(hits.contains("pub_support"), "{hits}");
+        assert!(
+            !hits.contains("pub_navy") && !hits.contains("pub_doctrine"),
+            "{hits}"
+        );
+        let hits = call(
+            &state,
+            "search_vault",
+            serde_json::json!({"function": "quantum"}),
+        );
+        assert_eq!(hits, "No publications match.", "{hits}");
+
+        // Year windows read edition_date's first 4 digits.
+        let hits = call(
+            &state,
+            "search_vault",
+            serde_json::json!({"year_min": 2016}),
+        );
+        assert!(hits.contains("pub_doctrine"), "{hits}");
+        assert!(
+            !hits.contains("pub_navy") && !hits.contains("pub_support"),
+            "{hits}"
+        );
+        let hits = call(
+            &state,
+            "search_vault",
+            serde_json::json!({"year_max": 2012}),
+        );
+        assert!(hits.contains("pub_support"), "{hits}");
+        assert!(
+            !hits.contains("pub_navy") && !hits.contains("pub_doctrine"),
+            "{hits}"
+        );
+
+        // Filters intersect.
+        let hits = call(
+            &state,
+            "search_vault",
+            serde_json::json!({"branch": "army", "pub_type": "FM"}),
+        );
+        assert!(hits.contains("pub_doctrine"), "{hits}");
+        assert!(
+            !hits.contains("pub_navy") && !hits.contains("pub_support"),
+            "{hits}"
+        );
+
+        // A bad scope value is a validation error, never ignored.
+        let err = call_err(
+            &state,
+            "search_vault",
+            serde_json::json!({"scope": "everything"}),
+        );
+        assert!(err.contains("expected one of: title, body"), "{err}");
+
+        cleanup(&root);
+    }
+
+    #[test]
+    fn page_size_is_ten_and_page_caps_at_fifty() {
+        let root = tempdir("pagination");
+        let rows: Vec<ToolRow> = (1..=12u8)
+            .map(|i| {
+                ToolRow::new(
+                    &format!("pub_{i:02}"),
+                    &format!("ZZ-{i:02}"),
+                    &format!("Pagination Test {i:02}"),
+                    "Shared doctrine body text.",
+                )
+            })
+            .collect();
+        let state = tool_env_rows(&root, &rows, None);
+
+        // Ten results per page with honest counts and an onward pointer.
+        let first = call(&state, "search_vault", serde_json::json!({}));
+        assert!(
+            first.starts_with("12 publications match; 1 to 10 below."),
+            "{first}"
+        );
+        assert!(first.contains("More: page 2."), "{first}");
+        assert_eq!(first.matches("\n\n## ").count(), 10, "{first}");
+        assert!(!first.contains("pub_12"), "{first}");
+
+        let second = call(&state, "search_vault", serde_json::json!({"page": 2}));
+        assert!(
+            second.starts_with("12 publications match; 11 to 12 below."),
+            "{second}"
+        );
+        assert!(!second.contains("More: page"), "{second}");
+        assert_eq!(second.matches("\n\n## ").count(), 2, "{second}");
+
+        // The schema bounds, verbatim.
+        let err = call_err(&state, "search_vault", serde_json::json!({"page": 51}));
+        assert!(err.contains("Too big: expected number to be <=50"), "{err}");
+        let err = call_err(&state, "search_vault", serde_json::json!({"page": 0}));
+        assert!(
+            err.contains("Too small: expected number to be >=1"),
+            "{err}"
+        );
+
+        cleanup(&root);
+    }
+
+    #[test]
+    fn quoted_phrase_stays_together_and_bare_words_do_not() {
+        let root = tempdir("phrase");
+        let adjacent = ToolRow::new(
+            "pub_adjacent",
+            "FM 1-1",
+            "Adjacent Words",
+            "---\nid: pub_adjacent\n---\n\n# Chapter One\n\nThe platoon advances at first light.\n",
+        );
+        let scattered = ToolRow::new(
+            "pub_scattered",
+            "FM 1-2",
+            "Scattered Words",
+            "---\nid: pub_scattered\n---\n\n# Chapter One\n\nPlatoon logistics support advances separately from the main body.\n",
+        );
+        let state = tool_env_rows(&root, &[adjacent, scattered], None);
+
+        // The quoted phrase demands adjacency — only the doc that has it
+        // qualifies.
+        let hits = call(
+            &state,
+            "search_vault",
+            serde_json::json!({"query": "\"platoon advances\""}),
+        );
+        assert!(hits.contains("pub_adjacent"), "{hits}");
+        assert!(!hits.contains("pub_scattered"), "{hits}");
+
+        // The same words unquoted AND together — both docs qualify.
+        let hits = call(
+            &state,
+            "search_vault",
+            serde_json::json!({"query": "platoon advances"}),
+        );
+        assert!(hits.contains("pub_adjacent"), "{hits}");
+        assert!(hits.contains("pub_scattered"), "{hits}");
+
+        cleanup(&root);
+    }
+
+    #[test]
+    fn designation_shaped_query_matches_and_promotes() {
+        let root = tempdir("designation");
+        let exact = ToolRow::new(
+            "pub_exact",
+            "FM 3-21.8",
+            "The Infantry Rifle Platoon and Squad",
+            "---\nid: pub_exact\n---\n\n# Chapter One\n\nSmall unit tactics for the rifle platoon.\n",
+        );
+        let crossref = ToolRow::new(
+            "pub_crossref",
+            "FM 21-12",
+            "FM 3-21.8 Cross-Reference Notes",
+            "---\nid: pub_crossref\n---\n\n# Chapter One\n\nLogistics mechanics for the rifle platoon.\n",
+        );
+        let state = tool_env_rows(&root, &[exact, crossref], None);
+
+        // A designation-shaped query matches via the designation and
+        // title columns...
+        let hits = call(
+            &state,
+            "search_vault",
+            serde_json::json!({"query": "FM 3-21.8"}),
+        );
+        assert!(hits.contains("pub_exact"), "{hits}");
+        assert!(hits.contains("pub_crossref"), "{hits}");
+        // ...and the exact-designation match is promoted to the top
+        // regardless of rank order.
+        let first_entry = hits.split("\n\n## ").nth(1).expect("first entry");
+        assert!(first_entry.starts_with("FM 3-21.8:"), "{hits}");
+
+        // scope=title restricts to the designation+title columns.
+        let hits = call(
+            &state,
+            "search_vault",
+            serde_json::json!({"query": "FM 3-21.8", "scope": "title"}),
+        );
+        assert!(hits.contains("pub_exact"), "{hits}");
+        assert!(hits.contains("pub_crossref"), "{hits}");
+
+        // A non-designation-shaped query gets no promotion — both docs
+        // still match on body text.
+        let hits = call(
+            &state,
+            "search_vault",
+            serde_json::json!({"query": "rifle platoon"}),
+        );
+        assert!(hits.contains("pub_exact"), "{hits}");
+        assert!(hits.contains("pub_crossref"), "{hits}");
+
+        cleanup(&root);
+    }
+
+    #[test]
+    fn edition_grouping_folds_and_other_editions_list() {
+        let root = tempdir("editions");
+        let mut old = ToolRow::new(
+            "pub_fm70_old",
+            "FM 7-0",
+            "Army Fitness",
+            "---\nid: pub_fm70_old\n---\n\n# Chapter One\n\nThe platoon advances doctrine.\n",
+        );
+        old.edition_date = "2010-01-01".to_string();
+        let fresh = ToolRow::new(
+            "pub_fm70_new",
+            "FM 7-0",
+            "Army Fitness",
+            "---\nid: pub_fm70_new\n---\n\n# Chapter One\n\nThe platoon advances doctrine.\n",
+        );
+        let other = ToolRow::new(
+            "pub_fm71",
+            "FM 7-1",
+            "Unit Training",
+            "---\nid: pub_fm71\n---\n\n# Chapter One\n\nDifferent designation entirely.\n",
+        );
+        let state = tool_env_rows(&root, &[old, fresh, other], None);
+
+        // Browse folds same-designation editions to one; the newer
+        // edition ranks first (browse_order sorts edition_date DESC).
+        let hits = call(&state, "search_vault", serde_json::json!({}));
+        assert!(
+            hits.starts_with("2 publications match; 1 to 2 below."),
+            "{hits}"
+        );
+        let first_entry = hits.split("\n\n## ").nth(1).expect("first entry");
+        assert!(first_entry.contains("id: pub_fm70_new"), "{hits}");
+        assert!(!hits.contains("pub_fm70_old"), "{hits}");
+
+        // A query hitting both editions folds them the same way.
+        let hits = call(
+            &state,
+            "search_vault",
+            serde_json::json!({"query": "platoon advances"}),
+        );
+        assert!(
+            hits.starts_with("1 publications match; 1 to 1 below."),
+            "{hits}"
+        );
+
+        // get_publication lists the sibling edition, never itself.
+        let detail = call(
+            &state,
+            "get_publication",
+            serde_json::json!({"id": "pub_fm70_old"}),
+        );
+        assert!(detail.contains("## Other editions"), "{detail}");
+        assert!(
+            detail.contains("- pub_fm70_new (2020-01-01, active)"),
+            "{detail}"
+        );
+        assert!(!detail.contains("- pub_fm70_old ("), "{detail}");
+
+        // A single-edition designation shows no such section.
+        let detail = call(
+            &state,
+            "get_publication",
+            serde_json::json!({"id": "pub_fm71"}),
+        );
+        assert!(!detail.contains("## Other editions"), "{detail}");
+
+        cleanup(&root);
+    }
+
+    #[test]
+    fn read_heading_mode_spans_to_next_same_level_heading() {
+        let root = tempdir("heading");
+        let pub_ = ToolRow::new(
+            "pub_head",
+            "FM 9-9",
+            "Heading Test",
+            "---\nid: pub_head\n---\n\n# Chapter One\n\nPlatoon text one.\n\n## Section A\n\nSubsection text A.\n\n## Section B\n\nSubsection text B.\n\n# Chapter Two\n\nChapter two text stays out.\n",
+        );
+        let state = tool_env_rows(&root, &[pub_], None);
+
+        // Heading mode: the section plus its subsections, stopping before
+        // the next same-level heading.
+        let text = call(
+            &state,
+            "read_publication",
+            serde_json::json!({"id": "pub_head", "find": "Chapter One"}),
+        );
+        assert!(text.contains("# Chapter One"), "{text}");
+        assert!(text.contains("Platoon text one."), "{text}");
+        assert!(text.contains("Subsection text A."), "{text}");
+        assert!(text.contains("Subsection text B."), "{text}");
+        assert!(!text.contains("Chapter two text stays out."), "{text}");
+
+        // Containment: the first heading containing the needle wins.
+        let text = call(
+            &state,
+            "read_publication",
+            serde_json::json!({"id": "pub_head", "find": "chapter"}),
+        );
+        assert!(text.contains("Subsection text A."), "{text}");
+        assert!(!text.contains("Chapter two text stays out."), "{text}");
+
+        cleanup(&root);
+    }
+
+    #[test]
+    fn read_word_mode_finds_occurrences_and_reports_misses() {
+        let root = tempdir("wordmode");
+        let pub_ = ToolRow::new(
+            "pub_word",
+            "FM 4-4",
+            "Word Mode Test",
+            "---\nid: pub_word\ntitle: \"Word Mode Test\"\n---\n\n# Chapter One\n\nintro sentence\n\n# Chapter Two\n\nThe target phrase lives here.\n",
+        );
+        let state = tool_env_rows(&root, &[pub_], None);
+
+        // Word mode: first occurrence outside frontmatter/contents.
+        let text = call(
+            &state,
+            "read_publication",
+            serde_json::json!({"id": "pub_word", "find": "target phrase"}),
+        );
+        assert!(text.contains("The target phrase lives here."), "{text}");
+        assert!(!text.contains("intro sentence"), "{text}");
+
+        // A miss reports the honest not-found shape.
+        let text = call(
+            &state,
+            "read_publication",
+            serde_json::json!({"id": "pub_word", "find": "zzz-nonexistent"}),
+        );
+        assert!(text.contains("isn't in FM 4-4"), "{text}");
+
+        cleanup(&root);
+    }
+
+    #[test]
+    fn read_offsets_window_advance_and_terminate() {
+        let root = tempdir("offsets");
+        // ~17k chars: 400 marker lines, comfortably past the 12k window.
+        let mut body = String::from("---\nid: pub_long\n---\n\n# Chapter One\n\n");
+        for i in 0..400 {
+            body.push_str(&format!(
+                "Line {i:03} MARK-{i:03} padding padding padding.\n"
+            ));
+        }
+        let total = body.chars().count();
+        assert!(total > 12_000, "fixture must exceed the window");
+        let long = ToolRow::new("pub_long", "FM 5-5", "Long Test", &body);
+        let state = tool_env_rows(&root, &[long], None);
+
+        // Default read: the ~12k window from the top, continue offset
+        // equal to the header's end character (raw vs grouped).
+        let first = call(
+            &state,
+            "read_publication",
+            serde_json::json!({"id": "pub_long"}),
+        );
+        assert!(first.contains("Characters 0 to "), "{first}");
+        assert!(first.contains("MARK-000"), "{first}");
+        assert!(!first.contains("MARK-399"), "{first}");
+        let header_end: String = first
+            .lines()
+            .find(|l| l.starts_with("Characters "))
+            .and_then(|l| l.split(" to ").nth(1))
+            .and_then(|rest| rest.split(" of ").next())
+            .map(|s| s.replace(',', ""))
+            .expect("header end");
+        let cont = first
+            .lines()
+            .find_map(|l| l.strip_prefix("Continue with start: "))
+            .and_then(|n| n.trim().parse::<usize>().ok())
+            .expect("continue offset");
+        assert_eq!(
+            header_end,
+            cont.to_string(),
+            "header end == continue offset"
+        );
+        assert!(cont > 0 && cont <= 12_000, "window near 12k: {cont}");
+
+        // Walking the continue offsets advances every hop and ends with
+        // the terminal line — no stall, no overlap loop.
+        let mut start = cont;
+        let mut chunks = 1usize;
+        let mut last = first;
+        while chunks < 6 {
+            if last.contains("End of the publication.") {
+                break;
+            }
+            let next = call(
+                &state,
+                "read_publication",
+                serde_json::json!({"id": "pub_long", "start": start}),
+            );
+            chunks += 1;
+            if let Some(next_cont) = next
+                .lines()
+                .find_map(|l| l.strip_prefix("Continue with start: "))
+                .and_then(|n| n.trim().parse::<usize>().ok())
+            {
+                assert!(
+                    next_cont > start,
+                    "windows must advance: {start} -> {next_cont}"
+                );
+                start = next_cont;
+            } else {
+                assert!(
+                    next.contains("End of the publication."),
+                    "chunk has neither continue nor end: {next}"
+                );
+            }
+            last = next;
+        }
+        assert!(last.contains("End of the publication."), "walk terminated");
+        assert!(last.contains("MARK-399"), "final chunk holds the last line");
+        assert_eq!(chunks, 2, "a ~17k body pages in two windows");
+
+        // Past-the-end is an honest message; negative starts are rejected.
+        let beyond = call(
+            &state,
+            "read_publication",
+            serde_json::json!({"id": "pub_long", "start": total + 100}),
+        );
+        assert!(beyond.contains("past the end"), "{beyond}");
+        let err = call_err(
+            &state,
+            "read_publication",
+            serde_json::json!({"id": "pub_long", "start": -5}),
+        );
+        assert!(
+            err.contains("Too small: expected number to be >=0"),
+            "{err}"
+        );
+
+        cleanup(&root);
+    }
+
+    #[test]
+    fn get_citations_renders_counts_held_and_cited_by_order() {
+        let root = tempdir("citations");
+        let pubs = [
+            ToolRow::new(
+                "pub_a",
+                "FM 1-1",
+                "Alpha",
+                "---\nid: pub_a\n---\n\n# A\n\nAlpha body.\n",
+            ),
+            ToolRow::new(
+                "pub_b",
+                "FM 2-2",
+                "Beta",
+                "---\nid: pub_b\n---\n\n# B\n\nBeta body.\n",
+            ),
+            ToolRow::new(
+                "pub_c",
+                "ATP 4-0",
+                "Charlie",
+                "---\nid: pub_c\n---\n\n# C\n\nCharlie body.\n",
+            ),
+        ];
+        let nodes = "node,kind,designation,title,held,cited_by_count,vault_url\n\
+pub_a,publication,FM 1-1,Alpha,true,3,https://vault.test/a\n\
+pub_b,publication,FM 2-2,Beta,true,0,https://vault.test/b\n\
+pub_c,publication,ATP 4-0,Charlie,true,0,https://vault.test/c\n\
+TM 5-811-1,designation,TM 5-811-1,Legacy,false,0,\n\
+ATP 4-0,designation,ATP 4-0,Charlie,true,0,https://vault.test/c\n\
+src_navy,publication,FM 3-04,Navy Variant,true,0,https://vault.test/n\n\
+src_fit,publication,Fit to Serve,History,true,0,https://vault.test/f\n";
+        let edges = "source_id,cited_designation,target_id,mentions\n\
+pub_a,TM 5-811-1,,2\n\
+pub_a,ATP 4-0,pub_c,3\n\
+pub_b,FM 1-1,pub_a,1\n\
+src_navy,FM 1-1,pub_a,1\n\
+src_fit,Fit to Serve,pub_a,1\n";
+        let state = tool_env_rows(&root, &pubs, Some((nodes, edges)));
+
+        let cites = call(&state, "get_citations", serde_json::json!({"id": "pub_a"}));
+        assert!(cites.contains("# FM 1-1: Alpha"), "{cites}");
+        assert!(cites.contains("## Cites (2)"), "{cites}");
+        assert!(cites.contains("## Cited by (3)"), "{cites}");
+        // Count-desc puts the 3x held line before the 2x unheld one; the
+        // unheld line keeps its exact "not in the Vault" shape.
+        let held_pos = cites
+            .find("- ATP 4-0: Charlie (cited 3x; id pub_c) https://vault.test/c")
+            .expect("held line");
+        let unheld_pos = cites
+            .find("- TM 5-811-1 (cited 2x; not in the Vault)")
+            .expect("unheld line");
+        assert!(held_pos < unheld_pos, "{cites}");
+        // Cited-by sorts case-SENSITIVELY by designation: "FM 3-04"
+        // precedes "Fit to Serve" ('M' < 'i') — the upstream order.
+        let navy_pos = cites
+            .find("- FM 3-04: Navy Variant (id src_navy) https://vault.test/n")
+            .expect("navy line");
+        let fit_pos = cites
+            .find("- Fit to Serve: History (id src_fit) https://vault.test/f")
+            .expect("fit line");
+        assert!(navy_pos < fit_pos, "{cites}");
+        assert!(
+            cites.contains("- FM 2-2: Beta (id pub_b) https://vault.test/b"),
+            "{cites}"
+        );
+
+        // get_publication's counts line reads the same graph.
+        let detail = call(
+            &state,
+            "get_publication",
+            serde_json::json!({"id": "pub_a"}),
+        );
+        assert!(
+            detail.contains("Cites 2 publications and is cited by 3;"),
+            "{detail}"
+        );
+
+        // A publication that cites nothing and is cited once.
+        let charlie = call(&state, "get_citations", serde_json::json!({"id": "pub_c"}));
+        assert!(charlie.contains("## Cites (0)"), "{charlie}");
+        assert!(charlie.contains("## Cited by (1)"), "{charlie}");
+        assert!(
+            charlie.contains("- FM 1-1: Alpha (id pub_a) https://vault.test/a"),
+            "{charlie}"
+        );
+        assert!(charlie.contains("Nothing in the Vault."), "{charlie}");
+
+        cleanup(&root);
+    }
 }
