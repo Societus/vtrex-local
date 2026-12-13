@@ -157,8 +157,9 @@ mod impl_gui {
     // action triggers the C6 card does not ask for).
     // -------------------------------------------------------------------------
 
-    /// Commands the UI sends to the worker.
-    enum Command {
+    /// Commands from the UI to the worker.
+    #[derive(Debug)]
+    pub enum Command {
         /// Fetch `/api/status` now (startup + save follow-up).
         LoadStatus,
         /// Fetch `/api/config` now (startup + after a successful save).
@@ -167,8 +168,9 @@ mod impl_gui {
         SaveConfig { body: Value },
     }
 
-    /// Updates the worker sends back to the UI.
-    enum Update {
+    /// Updates from the worker to the UI.
+    #[derive(Debug)]
+    pub enum Update {
         Status(Result<Value, String>),
         Config(Result<Value, String>),
         Saved(Result<Value, String>),
@@ -620,6 +622,424 @@ mod impl_gui {
                 eprintln!("vtrex gui: window failed: {error}");
                 ExitCode::FAILURE
             }
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Tests — gui feature only (`cargo test --features gui`; the default
+    // suite never compiles this module). Everything here drives the SAME
+    // code paths the live GUI uses: the ureq client functions against a
+    // real spawned daemon, the plain-struct model, and the PUT-body
+    // assembly. No display, no window, no terminal (constraint 5: tests
+    // stay offline by default — a loopback daemon is the only network).
+    // -------------------------------------------------------------------------
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use crate::control;
+        use std::fs;
+
+        /// Unique-per-test temp dir (parallel-safe; cleaned at test end).
+        fn tempdir(tag: &str) -> std::path::PathBuf {
+            let dir = std::env::temp_dir().join(format!(
+                "vtrex-c6-{tag}-{}-{:?}",
+                std::process::id(),
+                std::thread::current().id()
+            ));
+            let _ = fs::remove_dir_all(&dir);
+            fs::create_dir_all(&dir).expect("tempdir create");
+            dir
+        }
+
+        /// Spawn a real daemon over the given config; return its base URL
+        /// (with scheme) and keep the runtime alive.
+        fn spawn_daemon(
+            config: crate::config::Config,
+            data_dir: std::path::PathBuf,
+        ) -> (String, tokio::runtime::Runtime) {
+            let state = control::AppState::new(config, data_dir, "127.0.0.1:9".to_string());
+            control::tests::spawn_test_server(state)
+        }
+
+        /// The card's acceptance: settings round-trip via PUT /api/config.
+        /// Masked GET → form edits → PUT body → read back: the edits
+        /// persist, the stored secret survives untouched (the real value
+        /// lives only in the 0600 file).
+        #[test]
+        fn config_round_trip_via_put() {
+            let root = tempdir("roundtrip");
+            let data_dir = root.join("data");
+            fs::create_dir_all(&data_dir).expect("data dir");
+
+            let config = crate::config::Config {
+                corpus_path: "/c6/seed".to_string(),
+                model: crate::config::ModelEndpoint {
+                    base_url: "http://127.0.0.1:11434/v1".to_string(),
+                    model: "fixture-model".to_string(),
+                    api_key: "c6-seed-marker-7f3a".to_string(),
+                },
+                ..Default::default()
+            };
+            let (base, _runtime) = spawn_daemon(config, data_dir.clone());
+            let addr = base.strip_prefix("http://").expect("http base");
+            let agent = agent();
+
+            // The GUI's read path: the masked view carries the sentinel.
+            let masked = get_json(&agent, addr, "/api/config").expect("read");
+            assert_eq!(masked["model"]["api_key"], crate::config::PUT_PRESERVE);
+
+            // The model, fed by that payload, seeds the form: base URL and
+            // model name echo what is stored; the key input stays blank —
+            // a stored secret never re-enters the GUI (constraint 11).
+            let mut model = GuiModel {
+                addr: addr.to_string(),
+                docs_url: format!("http://{addr}/docs"),
+                ..Default::default()
+            };
+            model.apply(Update::Config(Ok(masked)));
+            assert_eq!(model.form.base_url, "http://127.0.0.1:11434/v1");
+            assert_eq!(model.form.model, "fixture-model");
+            assert!(model.form.api_key.is_empty(), "key field must stay blank");
+            assert!(model.form.api_key_set, "set-ness shows in the hint");
+
+            // Edit the form — base URL + model name; the key field stays
+            // blank, so the PUT body carries the sentinel (preserve).
+            model.form.base_url = "http://10.0.0.9:1234/v1".to_string();
+            model.form.model = "qwen4-35b".to_string();
+            let body = build_put_body(&model.config.clone().expect("config"), &model.form);
+            assert_eq!(body["model"]["api_key"], crate::config::PUT_PRESERVE);
+            assert_eq!(body["model"]["base_url"], "http://10.0.0.9:1234/v1");
+            assert_eq!(body["model"]["model"], "qwen4-35b");
+
+            // The GUI's only write path.
+            let saved = put_config(&agent, addr, &body).expect("put");
+            assert_eq!(saved["saved"], true, "{saved}");
+
+            // Read back through the same path.
+            let after = get_json(&agent, addr, "/api/config").expect("reread");
+            assert_eq!(after["model"]["base_url"], "http://10.0.0.9:1234/v1");
+            assert_eq!(after["model"]["model"], "qwen4-35b");
+            assert_eq!(after["model"]["api_key"], crate::config::PUT_PRESERVE);
+
+            // The stored secret survived the round trip — only in the 0600
+            // file (the daemon's own save path; C4's assertion shape).
+            let path = data_dir.join("config.toml");
+            let loaded = crate::config::load_from(&path).expect("load file");
+            assert_eq!(loaded.model.base_url, "http://10.0.0.9:1234/v1");
+            assert_eq!(loaded.model.model, "qwen4-35b");
+            assert_eq!(loaded.model.api_key, "c6-seed-marker-7f3a");
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let mode = fs::metadata(&path).expect("meta").permissions().mode();
+                assert_eq!(mode & 0o777, 0o600, "config.toml must stay 0600");
+            }
+            let _ = fs::remove_dir_all(&root);
+        }
+
+        /// Typing a new key replaces the stored one; afterward the GUI only
+        /// ever sees set-ness again (the value never comes back).
+        #[test]
+        fn typed_key_replaces_the_stored_secret() {
+            let root = tempdir("key-replace");
+            let data_dir = root.join("data");
+            fs::create_dir_all(&data_dir).expect("data dir");
+
+            let config = crate::config::Config {
+                model: crate::config::ModelEndpoint {
+                    base_url: String::new(),
+                    model: String::new(),
+                    api_key: "c6-seed-marker-7f3a".to_string(),
+                },
+                ..Default::default()
+            };
+            let (base, _runtime) = spawn_daemon(config, data_dir.clone());
+            let addr = base.strip_prefix("http://").expect("http base");
+            let agent = agent();
+
+            let masked = get_json(&agent, addr, "/api/config").expect("read");
+            let mut model = GuiModel::default();
+            model.apply(Update::Config(Ok(masked)));
+            model.form.api_key = "c6-adv-marker-9e2b".to_string();
+            let body = build_put_body(&model.config.clone().expect("config"), &model.form);
+            assert_eq!(body["model"]["api_key"], "c6-adv-marker-9e2b");
+
+            let saved = put_config(&agent, addr, &body).expect("put");
+            assert_eq!(saved["saved"], true, "{saved}");
+
+            let path = data_dir.join("config.toml");
+            let loaded = crate::config::load_from(&path).expect("load file");
+            assert_eq!(loaded.model.api_key, "c6-adv-marker-9e2b");
+
+            // And the read path only ever reports set-ness now.
+            let after = get_json(&agent, addr, "/api/config").expect("reread");
+            assert_eq!(after["model"]["api_key"], crate::config::PUT_PRESERVE);
+            let _ = fs::remove_dir_all(&root);
+        }
+
+        /// The PUT body overlays the form on the masked config; every
+        /// other field round-trips untouched.
+        #[test]
+        fn build_put_body_overlays_the_form_on_the_masked_config() {
+            let config = json!({
+                "corpus_path": "/srv/vault",
+                "management": "tui",
+                "families": ["Fam A"],
+                "search_mode": "fts5",
+                "model": {"base_url": "", "model": "", "api_key": crate::config::PUT_PRESERVE},
+                "mcp": {"bind": "127.0.0.1", "port": 8420, "auth_token": ""}
+            });
+            let form = EndpointForm {
+                base_url: "http://127.0.0.1:11434/v1".to_string(),
+                model: "m".to_string(),
+                api_key: String::new(),
+                api_key_set: true,
+            };
+            let body = build_put_body(&config, &form);
+            assert_eq!(body["corpus_path"], "/srv/vault");
+            assert_eq!(body["management"], "tui");
+            assert_eq!(body["families"], json!(["Fam A"]));
+            assert_eq!(body["mcp"]["port"], 8420);
+            assert_eq!(body["model"]["base_url"], "http://127.0.0.1:11434/v1");
+            assert_eq!(body["model"]["model"], "m");
+            // Blank key field → the sentinel rides through (preserve).
+            assert_eq!(body["model"]["api_key"], crate::config::PUT_PRESERVE);
+        }
+
+        /// Single source of truth (card step 3): the GUI sees the daemon,
+        /// not the file — a config.toml on disk telling a different story
+        /// never reaches the model.
+        #[test]
+        fn the_gui_sees_the_daemon_not_the_file() {
+            let root = tempdir("ssot");
+            let data_dir = root.join("data");
+            fs::create_dir_all(&data_dir).expect("data dir");
+
+            let config = crate::config::Config {
+                corpus_path: "/c6/daemon-view".to_string(),
+                ..Default::default()
+            };
+            let (base, _runtime) = spawn_daemon(config, data_dir.clone());
+            let addr = base.strip_prefix("http://").expect("http base");
+
+            // A direct-file write lands on disk — the daemon's in-memory
+            // config is untouched, and is the truth.
+            let file_config = crate::config::Config {
+                corpus_path: "/c6/file-view".to_string(),
+                ..Default::default()
+            };
+            crate::config::save_to(&file_config, &data_dir.join("config.toml"))
+                .expect("file write");
+
+            let agent = agent();
+            let from_api = get_json(&agent, addr, "/api/config").expect("read");
+            let mut model = GuiModel::default();
+            model.apply(Update::Config(Ok(from_api)));
+            assert_eq!(
+                model.displays.expect("displays").corpus_path,
+                "/c6/daemon-view",
+                "only the daemon's view is the GUI's source"
+            );
+            let _ = fs::remove_dir_all(&root);
+        }
+
+        /// The status payload maps field-for-field onto the model (the
+        /// readiness box's data path).
+        #[test]
+        fn status_payload_maps_onto_the_model() {
+            let mut model = GuiModel::default();
+            model.apply(Update::Status(Ok(json!({
+                "ready": false,
+                "next_action": "run verify",
+                "rows": [
+                    {"check": "corpus folder", "ready": false, "detail": "/srv/vault (no index.csv there)", "next_action": "point me at your download folder"}
+                ],
+                "action": {"action": "verify", "phase": "hashing", "done": 12, "total": 340, "message": "sha256 pass 1"},
+                "mcp_url": "http://127.0.0.1:8420/mcp",
+                "version": "0.1.0"
+            }))));
+            assert_eq!(model.version.as_deref(), Some("0.1.0"));
+            assert_eq!(model.ready, Some(false));
+            assert_eq!(model.next_action.as_deref(), Some("run verify"));
+            assert_eq!(model.rows.len(), 1);
+            assert!(!model.rows[0].ready);
+            assert_eq!(
+                model.rows[0].next_action.as_deref(),
+                Some("point me at your download folder")
+            );
+            assert_eq!(model.action.action.as_deref(), Some("verify"));
+            assert_eq!(model.action.phase, "hashing");
+            assert_eq!(model.action.done, 12);
+            assert_eq!(model.action.total, 340);
+            assert_eq!(model.mcp_url.as_deref(), Some("http://127.0.0.1:8420/mcp"));
+            assert!(model.status_error.is_none());
+        }
+
+        /// The config payload drives the displays + form seeding: corpus
+        /// "(unset)" when empty, families joined or "(all)", MCP bind:port,
+        /// key set-ness without the value.
+        #[test]
+        fn config_payload_drives_displays_and_form_seeding() {
+            let mut model = GuiModel::default();
+            model.apply(Update::Config(Ok(json!({
+                "corpus_path": "",
+                "families": [],
+                "model": {"base_url": "http://127.0.0.1:11434/v1", "model": "m", "api_key": ""},
+                "mcp": {"bind": "100.69.81.92", "port": 8421}
+            }))));
+            let displays = model.displays.clone().expect("displays");
+            assert_eq!(displays.corpus_path, "(unset)");
+            assert_eq!(displays.families, "(all)");
+            assert_eq!(displays.mcp, "100.69.81.92:8421");
+            assert_eq!(model.form.base_url, "http://127.0.0.1:11434/v1");
+            assert_eq!(model.form.model, "m");
+            assert!(!model.form.api_key_set);
+            assert!(model.form.api_key.is_empty());
+
+            // Families present → joined; corpus present → verbatim.
+            model.apply(Update::Config(Ok(json!({
+                "corpus_path": "/srv/vault",
+                "families": ["Fam A", "Fam B"],
+                "model": {"base_url": "", "model": "", "api_key": crate::config::PUT_PRESERVE},
+                "mcp": {"bind": "127.0.0.1", "port": 8420}
+            }))));
+            let displays = model.displays.clone().expect("displays");
+            assert_eq!(displays.corpus_path, "/srv/vault");
+            assert_eq!(displays.families, "Fam A, Fam B");
+            assert!(model.form.api_key_set, "sentinel = set-ness, never value");
+        }
+
+        /// Error updates surface as messages/status_error — never panics.
+        #[test]
+        fn error_updates_surface_as_messages() {
+            let mut model = GuiModel::default();
+            model.apply(Update::Status(Err("daemon not running".to_string())));
+            assert_eq!(model.status_error.as_deref(), Some("daemon not running"));
+            model.apply(Update::Config(Err("boom".to_string())));
+            assert!(model
+                .message
+                .as_deref()
+                .unwrap_or_default()
+                .contains("config fetch failed"));
+            model.apply(Update::Saved(Err("nope".to_string())));
+            assert!(model
+                .message
+                .as_deref()
+                .unwrap_or_default()
+                .contains("save failed"));
+            model.apply(Update::Saved(Ok(json!({"saved": true}))));
+            assert_eq!(model.message.as_deref(), Some("saved"));
+        }
+
+        /// The worker's channel machinery: a status lands without any
+        /// command (the timeout IS the poll), and a save round-trips
+        /// through the same channel the live GUI uses.
+        #[test]
+        fn worker_round_trips_status_and_save_over_its_channel() {
+            let root = tempdir("worker");
+            let data_dir = root.join("data");
+            fs::create_dir_all(&data_dir).expect("data dir");
+            let config = crate::config::Config {
+                corpus_path: "/c6/worker".to_string(),
+                ..Default::default()
+            };
+            let (base, _runtime) = spawn_daemon(config, data_dir.clone());
+            let addr = base.strip_prefix("http://").expect("http base");
+
+            let (cmd_tx, cmd_rx) = mpsc::channel::<Command>();
+            let (upd_tx, upd_rx) = mpsc::channel::<Update>();
+            let worker_addr = addr.to_string();
+            let handle = std::thread::spawn(move || worker(worker_addr, cmd_rx, upd_tx));
+
+            // No command sent: the first poll timeout IS a status fetch
+            // (the rows array is the readiness box's data).
+            let status = upd_rx
+                .recv_timeout(Duration::from_secs(10))
+                .expect("poll status");
+            match status {
+                Update::Status(Ok(value)) => {
+                    assert!(value["rows"].is_array(), "a real status payload: {value}");
+                }
+                other => panic!("expected a polled status, got {other:?}"),
+            }
+
+            // A save round-trips: Saved(Ok) + the reloaded config follow.
+            let body = json!({
+                "corpus_path": "/c6/worker-renamed",
+                "management": "tui",
+                "families": [],
+                "search_mode": "fts5",
+                "model": {"base_url": "", "model": "", "api_key": ""},
+                "mcp": {"bind": "127.0.0.1", "port": 8420, "auth_token": ""}
+            });
+            let _ = cmd_tx.send(Command::SaveConfig { body });
+            let mut saw_saved = false;
+            let mut saw_reload = false;
+            for _ in 0..8 {
+                match upd_rx
+                    .recv_timeout(Duration::from_secs(10))
+                    .expect("update")
+                {
+                    Update::Saved(Ok(_)) => saw_saved = true,
+                    Update::Config(Ok(value)) if value["corpus_path"] == "/c6/worker-renamed" => {
+                        saw_reload = true
+                    }
+                    _ => {}
+                }
+                if saw_saved && saw_reload {
+                    break;
+                }
+            }
+            assert!(saw_saved, "the save confirmation arrives");
+            assert!(saw_reload, "the reloaded config arrives");
+
+            // The UI going away (window close) disconnects the worker.
+            drop(cmd_tx);
+            handle.join().expect("worker exits on disconnect");
+            let _ = fs::remove_dir_all(&root);
+        }
+
+        /// Daemon down → the card's unreachable wording (single-sourced
+        /// from C4 via cli::unreachable_message).
+        #[test]
+        fn daemon_down_uses_the_cards_wording() {
+            let port = {
+                let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+                listener.local_addr().expect("addr").port()
+            };
+            let addr = format!("127.0.0.1:{port}");
+            let agent = agent();
+            let error = get_json(&agent, &addr, "/api/config").unwrap_err();
+            assert_eq!(error, cli::unreachable_message(&addr));
+            assert!(error.contains("daemon not running"));
+        }
+
+        /// The daemon's validation text surfaces verbatim (a bad PUT never
+        /// fails silently or generically).
+        #[test]
+        fn daemon_validation_text_surfaces_verbatim() {
+            let root = tempdir("badput");
+            let data_dir = root.join("data");
+            fs::create_dir_all(&data_dir).expect("data dir");
+            let (base, _runtime) = spawn_daemon(crate::config::Config::default(), data_dir.clone());
+            let addr = base.strip_prefix("http://").expect("http base");
+            let agent = agent();
+
+            let body = json!({
+                "corpus_path": "relative/path",
+                "management": "tui",
+                "families": [],
+                "search_mode": "fts5",
+                "model": {"base_url": "", "model": "", "api_key": ""},
+                "mcp": {"bind": "127.0.0.1", "port": 8420, "auth_token": ""}
+            });
+            let error = put_config(&agent, addr, &body).unwrap_err();
+            assert!(error.contains("daemon answered HTTP 400"), "{error}");
+            assert!(
+                error.contains("corpus_path must be an absolute path"),
+                "{error}"
+            );
+            let _ = fs::remove_dir_all(&root);
         }
     }
 }
