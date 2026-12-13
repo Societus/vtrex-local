@@ -52,9 +52,7 @@ enum FetchError {
 
 /// The card-mandated actionable error for an unreachable daemon (step 1).
 fn unreachable_message(addr: &str) -> String {
-    format!(
-        "vtrex: daemon not running — start with `vtrex serve` (tried http://{addr}/api/status)"
-    )
+    format!("vtrex: daemon not running — start with `vtrex serve` (tried http://{addr}/api/status)")
 }
 
 /// `GET http://{addr}/api/status` → the daemon's JSON payload.
@@ -124,14 +122,20 @@ fn render_status(addr: &str, value: &Value) -> String {
     let done = action["done"].as_u64().unwrap_or(0);
     let total = action["total"].as_u64().unwrap_or(0);
     let message = action["message"].as_str().unwrap_or("");
-    let _ = writeln!(out, "action: {action_name} — {phase} ({done}/{total}) — {message}");
+    let _ = writeln!(
+        out,
+        "action: {action_name} — {phase} ({done}/{total}) — {message}"
+    );
 
     let headless = value["environment"]["headless"].as_bool().unwrap_or(false);
     let recommended = value["environment"]["recommended_management"]
         .as_str()
         .unwrap_or("?");
     let env_word = if headless { "headless" } else { "graphical" };
-    let _ = writeln!(out, "environment: {env_word} — recommended management: {recommended}");
+    let _ = writeln!(
+        out,
+        "environment: {env_word} — recommended management: {recommended}"
+    );
     let _ = writeln!(out, "mcp url: {mcp_url}");
     out
 }
@@ -169,9 +173,7 @@ pub fn status_command(args: &[String]) -> ExitCode {
             ExitCode::FAILURE
         }
         Err(FetchError::BadBody(detail)) => {
-            eprintln!(
-                "vtrex: daemon at http://{addr} sent an unreadable status payload: {detail}"
-            );
+            eprintln!("vtrex: daemon at http://{addr} sent an unreadable status payload: {detail}");
             ExitCode::FAILURE
         }
     }
@@ -292,16 +294,20 @@ fn bad_value(key: &str, problem: &str) -> ConfigCliError {
 fn apply_set(cfg: &mut config::Config, key: &str, value: &str) -> Result<(), ConfigCliError> {
     match key {
         "corpus_path" => cfg.corpus_path = value.to_string(),
-        "management" => cfg.management = match value {
-            "tui" => config::Management::Tui,
-            "gui" => config::Management::Gui,
-            _ => return Err(bad_value(key, "expected \"tui\" or \"gui\"")),
-        },
-        "search_mode" => cfg.search_mode = match value {
-            "fts5" => config::SearchMode::Fts5,
-            "scan" => config::SearchMode::Scan,
-            _ => return Err(bad_value(key, "expected \"fts5\" or \"scan\"")),
-        },
+        "management" => {
+            cfg.management = match value {
+                "tui" => config::Management::Tui,
+                "gui" => config::Management::Gui,
+                _ => return Err(bad_value(key, "expected \"tui\" or \"gui\"")),
+            }
+        }
+        "search_mode" => {
+            cfg.search_mode = match value {
+                "fts5" => config::SearchMode::Fts5,
+                "scan" => config::SearchMode::Scan,
+                _ => return Err(bad_value(key, "expected \"fts5\" or \"scan\"")),
+            }
+        }
         // Comma-separated family list; empty string clears the list.
         "families" => {
             cfg.families = value
@@ -341,7 +347,7 @@ fn config_show_all(path: &Path) -> Result<String, ConfigCliError> {
 fn config_show_key(path: &Path, key: &str) -> Result<String, ConfigCliError> {
     let cfg = config::load_from(path)?;
     match key_value(&cfg, key) {
-        Some(value) => Ok(format!("{key} = {value}")),
+        Some(value) => Ok(format!("{key} = {value}\n")),
         None => Err(ConfigCliError::UnknownKey(key.to_string())),
     }
 }
@@ -360,7 +366,7 @@ fn config_set(path: &Path, key: &str, value: &str) -> Result<String, ConfigCliEr
     } else {
         value
     };
-    Ok(format!("{key} = {shown}"))
+    Ok(format!("{key} = {shown}\n"))
 }
 
 /// The `vtrex config` entry point core: subcommand dispatch over the
@@ -393,7 +399,9 @@ fn config_command_inner(args: &[String]) -> Result<String, ConfigCliError> {
         }),
         (other, _) => Err(ConfigCliError::BadValue {
             key: other.to_string(),
-            problem: "unknown subcommand — usage: vtrex config get [key] | vtrex config set key value".to_string(),
+            problem:
+                "unknown subcommand — usage: vtrex config get [key] | vtrex config set key value"
+                    .to_string(),
         }),
     }
 }

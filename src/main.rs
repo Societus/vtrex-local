@@ -2,13 +2,18 @@
 //! CLI/TUI/GUI management surfaces.
 //!
 //! Spec: ~/.hermes/plans/2026-12-12-fmv-desktop-rust-spec.md (rev 4).
-//! Card C0 (M0a) bootstrap: subcommand dispatch only. Every surface is a stub
-//! that prints "not implemented" and exits 0; real behavior lands in later
-//! cards (M1+).
+//! Card C0 (M0a) bootstrap: subcommand dispatch only. Card C4 (M2) wired
+//! the two CLI surfaces: `status` (cli::status_command — thin client of
+//! the daemon's GET /api/status, single source of truth) and `config`
+//! (cli::config_command — masked get/set round-trip of config.toml).
+//! The remaining surfaces (tui/gui/verify/extract/build-index/
+//! install-service) stay C0 stubs that print "not implemented" and exit
+//! 0; real behavior lands in later cards (M1+).
 
 use std::process::ExitCode;
 
 mod catalog;
+mod cli;
 mod config;
 mod control;
 mod environment;
@@ -74,8 +79,10 @@ impl Command {
     }
 }
 
-const USAGE: &str =
-    "usage: vtrex [serve|tui|gui|status|config|verify|extract|build-index|install-service]";
+const USAGE: &str = concat!(
+    "usage: vtrex [serve|tui|gui|status|config|verify|extract|build-index|install-service]\n",
+    "  vtrex config get [key] | vtrex config set key value"
+);
 
 /// Resolve argv (excluding argv[0]) to a command. With no arguments the
 /// default surface is `serve`. Unknown subcommands are an error.
@@ -90,8 +97,14 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match resolve(&args) {
         Ok(Command::Serve) => serve_command(),
+        // C4 (step 3): the CLI management surfaces are live — `status`
+        // renders the daemon's GET /api/status payload, `config`
+        // round-trips config.toml. The rest of the table stays C0 stubs
+        // until their cards land.
+        Ok(Command::Status) => cli::status_command(&args[1..]),
+        Ok(Command::Config) => cli::config_command(&args[1..]),
         Ok(command) => {
-            // C0 stub: every non-serve surface prints "not implemented" and exits 0.
+            // C0 stub: every other non-serve surface prints "not implemented" and exits 0.
             println!("vtrex {}: not implemented", command.name());
             ExitCode::SUCCESS
         }
