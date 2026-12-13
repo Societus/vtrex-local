@@ -764,8 +764,14 @@ fn read_publication(
                 end = window_end(&text, h.byte);
             }
             (h.byte, end)
-        } else if let Some(pos) = word_mode_start(&text, find) {
-            (pos, window_end(&text, pos))
+        } else if let Some((pos, section_end)) = word_mode_start(&text, find) {
+            // Heading hits return their containing section (probe round 5);
+            // other hits take the ~12k window, line-backoff aligned.
+            let mut end = section_end.unwrap_or_else(|| window_end(&text, pos));
+            if end - pos > WINDOW {
+                end = window_end(&text, pos);
+            }
+            (pos, end)
         } else {
             return Outcome::Text(format!(
                 "\"{find}\" isn't in {}: {} ({} characters).  Try other \
@@ -792,10 +798,10 @@ fn read_publication(
 
     let body = text[start_byte..end_byte].trim_end_matches('\n');
     let continue_line = if end_byte < text.len() {
-        format!(
-            "Continue with start: {}",
-            thousands(charmap.char_of(end_byte))
-        )
+        // Upstream prints the raw offset with NO thousands separators
+        // (probe round 4, 2026-12-13: "Continue with start: 11881"), while
+        // the frame header groups its digits ("Characters 0 to 11,881").
+        format!("Continue with start: {}", charmap.char_of(end_byte))
     } else {
         "End of the publication.".to_string()
     };
@@ -832,9 +838,16 @@ fn find_heading(headings: &[Heading], find: &str) -> Option<usize> {
 }
 
 /// Word-mode start: phrase first, then the first line holding every word,
-/// then the densest passage; contents regions are skipped. Returns the
-/// LINE START of the hit (probe-verified alignment).
-fn word_mode_start(text: &str, find: &str) -> Option<usize> {
+/// then the densest passage; frontmatter and contents regions are skipped.
+/// Returns (line-start of the hit, section end when the hit sits on a
+/// heading line). Probe round 5 (2026-12-13): upstream's word mode
+/// returns the CONTAINING SECTION for heading hits — navedtra's title
+/// heading at 1,015 runs to the next same-or-higher-level heading (PREFACE
+/// at 4,089; body 3,072 chars = 4,089 - 1,015 - 2 after rstrip) — and
+/// never searches the frontmatter (local phrase hits at 63/51 were the
+/// frontmatter title lines).
+fn word_mode_start(text: &str, find: &str) -> Option<(usize, Option<usize>)> {
+    let fm_end = frontmatter_end(text);
     let lower = text.to_ascii_lowercase();
     let regions = contents_regions(text);
     let words: Vec<String> = find
@@ -844,26 +857,36 @@ fn word_mode_start(text: &str, find: &str) -> Option<usize> {
     if words.is_empty() {
         return None;
     }
+    let headings = headings_of(text);
+    let section_end_at = |start: usize| -> Option<usize> {
+        let idx = headings.iter().position(|h| h.byte == start)?;
+        headings[idx + 1..]
+            .iter()
+            .find(|n| n.level <= headings[idx].level)
+            .map(|n| n.byte)
+    };
     // 1. The phrase as given (trimmed, case-folded substring).
     let needle = find.trim().to_ascii_lowercase();
-    if let Some(pos) = first_outside(&lower, &needle, &regions) {
-        return Some(line_start_of(text, pos));
+    if let Some(pos) = first_outside(&lower, &needle, &regions, fm_end) {
+        let start = line_start_of(text, pos);
+        return Some((start, section_end_at(start)));
     }
-    // 2. The first line holding every word (contents skipped).
-    let mut offset = 0;
-    for line in text.split_inclusive('\n') {
+    // 2. The first line holding every word (frontmatter/contents skipped).
+    let mut offset = fm_end;
+    for line in text[fm_end..].split_inclusive('\n') {
         let in_toc = regions.iter().any(|(s, e)| offset >= *s && offset < *e);
         if !in_toc {
             let line_lower = &lower[offset..offset + line.len()];
             if words.iter().all(|w| line_lower.contains(w.as_str())) {
-                return Some(offset);
+                let start = line_start_of(text, offset);
+                return Some((start, section_end_at(start)));
             }
         }
         offset += line.len();
     }
     // 3. The passage with the most of them (densest window; earliest wins).
     let mut best: Option<(usize, usize)> = None;
-    let mut pos = 0;
+    let mut pos = fm_end;
     while pos < lower.len() {
         let win_end = (pos + DENSE_WINDOW).min(lower.len());
         let window = &lower[pos..win_end];
@@ -877,20 +900,46 @@ fn word_mode_start(text: &str, find: &str) -> Option<usize> {
         }
         pos += DENSE_STEP;
     }
-    best.map(|(_, pos)| line_start_of(text, pos))
+    best.map(|(_, pos)| (line_start_of(text, pos), None))
 }
 
-fn first_outside(lower: &str, needle: &str, regions: &[(usize, usize)]) -> Option<usize> {
+/// The byte offset just past the leading frontmatter block (0 when there
+/// is none). Word search never reads the frontmatter (probe round 5).
+fn frontmatter_end(text: &str) -> usize {
+    let (prefix_len, body) = if let Some(rest) = text.strip_prefix("---\n") {
+        (4, rest)
+    } else if let Some(rest) = text.strip_prefix("---\r\n") {
+        (5, rest)
+    } else {
+        return 0;
+    };
+    let mut offset = 0;
+    for line in body.split_inclusive('\n') {
+        if line.trim_end_matches(['\n', '\r']) == "---" {
+            return prefix_len + offset + line.len();
+        }
+        offset += line.len();
+    }
+    0
+}
+
+fn first_outside(
+    lower: &str,
+    needle: &str,
+    regions: &[(usize, usize)],
+    from: usize,
+) -> Option<usize> {
     if needle.is_empty() {
         return None;
     }
-    let mut from = 0;
-    while from < lower.len() {
-        let pos = from + lower[from..].find(needle)?;
+    let mut pos = from;
+    while pos < lower.len() {
+        let rel = lower[pos..].find(needle)?;
+        pos += rel;
         if !regions.iter().any(|(s, e)| pos >= *s && pos < *e) {
             return Some(pos);
         }
-        from = pos + 1;
+        pos += 1;
     }
     None
 }
@@ -973,9 +1022,12 @@ fn get_citations(
             citing.push((edge.source_id.clone(), designation));
         }
     }
-    citing.sort_by(|a, b| {
-        normalize_space(&a.1.to_ascii_lowercase()).cmp(&normalize_space(&b.1.to_ascii_lowercase()))
-    });
+    // Upstream's cited-by order is case-SENSITIVE designation order —
+    // verified live 2026-12-13: "FM 3-04…" precedes "Fit to Serve…"
+    // ('M' < 'i'); a case-insensitive key misplaced 25 of adp_1-01's 83
+    // lines. Stable sort keeps the upstream list order for equal
+    // designations.
+    citing.sort_by(|a, b| a.1.cmp(&b.1));
 
     let mut out = format!("# {}: {}\n", p.designation, p.title);
     out.push_str(&format!("\n## Cites ({})\n", cited.len()));
@@ -1068,9 +1120,12 @@ fn headings_of(text: &str) -> Vec<Heading> {
     for line in text.split_inclusive('\n') {
         let trimmed = line.trim_end_matches(['\n', '\r']);
         if let Some(rest) = trimmed.strip_prefix('#') {
-            let level = rest.chars().take_while(|&c| c == '#').count();
+            // Count the stripped '#' too: "# X" is level 1. Counting only the
+            // remainder gave H1s level 0, which failed the 1..=6 gate and
+            // dropped every H1 from the heading list.
+            let level = 1 + rest.chars().take_while(|&c| c == '#').count();
             if (1..=6).contains(&level) {
-                let after = &rest[level..];
+                let after = &rest[level - 1..];
                 if after.starts_with(' ') {
                     let title = after.trim();
                     if !title.is_empty() {
@@ -1496,6 +1551,38 @@ mod tests {
         title: "Beta With Clean Digits",
         body: "---\nid: pub_beta\n---\n\n# Chapter 1\n\nSection 1 & 3 covers the clean digits case without artifacts.\n",
     };
+
+    #[test]
+    fn extract_purpose_finds_the_first_preface_paragraph() {
+        let text = "---\nid: x\n---\n\n# TITLE\n\nintro text\n\n# PREFACE\n\nBy enrolling in this self-study course, you demonstrate a desire to improve yourself.\n\nSecond paragraph.\n";
+        assert_eq!(
+            extract_purpose(text).as_deref(),
+            Some("By enrolling in this self-study course, you demonstrate a desire to improve yourself.")
+        );
+        // No anchor heading -> None (never invented).
+        let no_anchor = "---\nid: y\n---\n\n# TITLE\n\njust text\n";
+        assert_eq!(extract_purpose(no_anchor), None);
+    }
+
+    #[test]
+    fn word_mode_skips_frontmatter_and_returns_sections_for_heading_hits() {
+        let text = "---\nid: x\ntitle: \"Construction Electrician Intermediate\"\n---\n\n# TITLE HEADING Construction Electrician Intermediate\n\nbody text\n\n# NEXT SECTION\nmore\n";
+        // The phrase lives in the frontmatter title AND the H1 heading —
+        // the hit must skip the frontmatter and land on the heading line.
+        let (start, section_end) =
+            word_mode_start(text, "Construction Electrician Intermediate").unwrap();
+        assert!(
+            text[start..].starts_with("# TITLE HEADING"),
+            "frontmatter leaked into the hit: {start}"
+        );
+        // Heading hit -> the containing section (to the next same-or-higher
+        // level heading), probe round 5 semantics.
+        assert_eq!(section_end, Some(text.find("# NEXT SECTION").unwrap()));
+        // A body-only phrase gets no section (the caller takes the ~12k window).
+        let (start2, section_end2) = word_mode_start(text, "body text").unwrap();
+        assert!(text[start2..].starts_with("body text"));
+        assert_eq!(section_end2, None);
+    }
 
     #[test]
     fn glyph_lookalikes_are_never_conflated_in_either_direction() {
