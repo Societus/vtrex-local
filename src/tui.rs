@@ -1948,4 +1948,155 @@ mod tests {
         );
         assert!(!model2.should_quit);
     }
+    // --- card step 5: progress never freezes the UI + cleanup safety -------
+
+    /// The REAL worker component (not a re-implementation): on the 2×2
+    /// fixture daemon it streams status updates through the channel —
+    /// the exact path the TUI's event loop consumes. The caller never
+    /// blocks on a socket: every wait is a channel recv with a timeout.
+    #[test]
+    fn worker_streams_progress_through_the_channel() {
+        let root = tempdir("worker");
+        let fixture = crate::fixtures::generate(&root).expect("generate 2x2 fixture");
+        let config = config::Config {
+            corpus_path: fixture.corpus.display().to_string(),
+            ..Default::default()
+        };
+        let state =
+            control::AppState::new(config, fixture.data_dir.clone(), "127.0.0.1:9".to_string());
+        let (base, _runtime) = control::tests::spawn_test_server(state);
+        let addr = base.strip_prefix("http://").expect("http base");
+
+        let (cmd_tx, cmd_rx) = mpsc::channel::<Command>();
+        let (upd_tx, upd_rx) = mpsc::channel::<Update>();
+        let worker_addr = addr.to_string();
+        let handle = std::thread::spawn(move || worker(worker_addr, cmd_rx, upd_tx));
+
+        // The config-load path answers on request.
+        cmd_tx.send(Command::LoadStatus).expect("send LoadStatus");
+        let initial = loop {
+            match upd_rx.recv_timeout(std::time::Duration::from_secs(5)) {
+                Ok(Update::Status(Ok(value))) => break value,
+                Ok(_) => continue,
+                Err(error) => panic!("no initial status: {error}"),
+            }
+        };
+        assert_eq!(initial["ready"], false, "fresh daemon is not ready");
+
+        // Trigger verify; the worker acknowledges, then streams status
+        // updates until the action reaches a terminal phase.
+        cmd_tx
+            .send(Command::Trigger { action: "verify" })
+            .expect("send Trigger");
+        let mut saw_triggered = false;
+        let mut final_value = Value::Null;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while std::time::Instant::now() < deadline {
+            match upd_rx.recv_timeout(std::time::Duration::from_millis(200)) {
+                Ok(Update::Triggered { action }) => {
+                    assert_eq!(action, "verify");
+                    saw_triggered = true;
+                }
+                Ok(Update::Status(Ok(value))) => {
+                    let phase = value["action"]["phase"].as_str().unwrap_or("");
+                    if phase == "done" || phase == "failed" {
+                        final_value = value;
+                        break;
+                    }
+                }
+                Ok(_) => {}
+                Err(_) => continue,
+            }
+        }
+        assert!(saw_triggered, "the worker acknowledged the trigger");
+        assert_eq!(
+            final_value["action"]["phase"], "done",
+            "verify finished: {final_value}"
+        );
+        // The terminal status carries the updated readiness truth.
+        let rows = final_value["rows"].as_array().expect("rows");
+        let verified = rows
+            .iter()
+            .find(|row| row["check"].as_str() == Some("verified"))
+            .expect("verified row");
+        assert_eq!(
+            verified["ready"], true,
+            "verified row after verify: {verified}"
+        );
+
+        // The save path answers too (the masked config round-trips).
+        cmd_tx.send(Command::LoadConfig).expect("send LoadConfig");
+        let config_value = loop {
+            match upd_rx.recv_timeout(std::time::Duration::from_secs(5)) {
+                Ok(Update::Config(Ok(value))) => break value,
+                Ok(_) => continue,
+                Err(error) => panic!("no config: {error}"),
+            }
+        };
+        assert!(config_value["corpus_path"].is_string());
+        cmd_tx
+            .send(Command::SaveConfig {
+                body: config_value.clone(),
+            })
+            .expect("send SaveConfig");
+        let mut saved = false;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while std::time::Instant::now() < deadline {
+            match upd_rx.recv_timeout(std::time::Duration::from_millis(200)) {
+                Ok(Update::Saved(Ok(_))) => {
+                    saved = true;
+                    break;
+                }
+                Ok(_) => continue,
+                Err(_) => continue,
+            }
+        }
+        assert!(saved, "the save path answered");
+
+        cmd_tx.send(Command::Shutdown).expect("shutdown");
+        handle.join().expect("worker thread exits cleanly");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A dead daemon: the worker keeps polling and delivers the card's
+    /// wording through the channel — the loop never wedges on a socket
+    /// failure, and Shutdown still works afterwards.
+    #[test]
+    fn worker_reports_unreachable_without_wedging() {
+        let port = {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+            listener.local_addr().expect("addr").port()
+        };
+        let addr = format!("127.0.0.1:{port}");
+        let (cmd_tx, cmd_rx) = mpsc::channel::<Command>();
+        let (upd_tx, upd_rx) = mpsc::channel::<Update>();
+        let handle = std::thread::spawn(move || worker(addr, cmd_rx, upd_tx));
+
+        let mut errors = 0;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while std::time::Instant::now() < deadline && errors < 2 {
+            if let Ok(Update::Status(Err(message))) =
+                upd_rx.recv_timeout(std::time::Duration::from_millis(300))
+            {
+                assert!(
+                    message.contains("daemon not running"),
+                    "the card's wording: {message}"
+                );
+                errors += 1;
+            }
+        }
+        assert!(errors >= 1, "the worker reported the dead daemon");
+        cmd_tx.send(Command::Shutdown).expect("shutdown");
+        handle.join().expect("worker thread exits cleanly");
+    }
+
+    /// Raw-mode cleanup is idempotent and safe with no terminal
+    /// initialized: the panic hook and the post-loop cleanup can both
+    /// call it, and neither may panic (card step 5's cleanup guarantee,
+    /// at its testable core).
+    #[test]
+    fn cleanup_terminal_is_safe_and_idempotent() {
+        cleanup_terminal_quietly();
+        cleanup_terminal_quietly(); // the second call must not panic
+    }
 }
