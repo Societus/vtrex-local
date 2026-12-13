@@ -13,8 +13,12 @@ repository = "https://base.societus.club/societus/vtrex-local"
 #       tokio. · C2 (approval requested in card comment 325): serde+derive,
 #       toml, rusqlite (bundled, fts5), sha2 (integrity gate), zip
 #       (deflate-only backend — MD zips), csv (RFC4180).
-#   Still to come on allowlist: ratatui + crossterm (TUI), one HTTP client,
-#       open; eframe/egui behind the `gui` feature below.
+#   C3: ureq — the allowlist's "one HTTP client" (this comment's own
+#       reservation), used ONLY by src/bin/parity_harness.rs for the
+#       card-permitted upstream/local-daemon calls; the daemon never
+#       imports it.
+#   Still to come on allowlist: ratatui + crossterm (TUI), open;
+#       eframe/egui behind the `gui` feature below.
 
 [features]
 # Headless builds (serve/tui/CLI/one-shots) never need this. Empty placeholder
@@ -32,4 +36,5 @@ serde_json = "1"
 sha2 = "0.11.3"
 tokio = { version = "1", features = ["rt-multi-thread", "net", "io-util", "time"] }
 toml = "1.2.3"
+ureq = { version = "2", default-features = false, features = ["tls"] }
 zip = { version = "9.9.0", default-features = false, features = ["deflate"] }

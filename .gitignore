@@ -6,3 +6,9 @@ target/
 
 # Commit-message scratch file (fleet convention: git commit -F)
 .git-commit-message.tmp
+
+# C3 parity-harness runtime dir (fetched MD corpus + daemon data + logs —
+# card constraint 4/5: corpus never committed; fetched copies live here
+# and nowhere else. Default root; --runtime-root may point elsewhere.)
+.parity-runtime/
+.parity-run.log
