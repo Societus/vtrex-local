@@ -103,6 +103,8 @@ Estimated full-corpus index time by hardware (llama.cpp or Ollama, ~400 tokens p
 
 Asking costs a fraction of indexing: about 10-20 seconds per answer from a 3B model on the measured P2000 box, tens of seconds to a minute on the old laptop's CPU, and milliseconds for keyword search on anything.
 
+A pre-built index download is planned for a future release: one verified index per vault version, built from the official corpus with the default model (nomic-embed-text, 768 dims), hash-pinned like the corpus download, so constrained hardware can skip the first build entirely.
+
 ## MCP tools
 
 The four tools below are field-identical to the upstream vault. v1.1 adds two local tools after them:
