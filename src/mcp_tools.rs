@@ -995,7 +995,7 @@ fn get_citations(
         }
     }
     let mut cited: Vec<(String, u64)> = order.iter().map(|d| (d.clone(), mentions[d])).collect();
-    cited.sort_by(|a, b| b.1.cmp(&a.1));
+    cited.sort_by_key(|a| std::cmp::Reverse(a.1));
 
     // Cited-by: edges landing on this id, unique citing publications,
     // sorted by designation (upstream's cited-by order is alphabetical).
