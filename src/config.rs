@@ -197,7 +197,10 @@ impl Config {
     /// (unknown variant = load error).
     pub fn validate(&self) -> Result<(), Vec<String>> {
         let mut problems = Vec::new();
-        if !self.corpus_path.is_empty() && !self.corpus_path.starts_with('/') {
+        // Cross-platform absolute check (Path::is_absolute): POSIX "/..." and
+        // Windows "C:\..." / UNC "\\..." per target. A literal starts_with('/')
+        // rejected every Windows path — found by the 2026-12-15 Win11 e2e.
+        if !self.corpus_path.is_empty() && !Path::new(&self.corpus_path).is_absolute() {
             problems
                 .push("corpus_path must be an absolute path (or empty = unconfigured)".to_string());
         }
