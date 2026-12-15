@@ -261,8 +261,13 @@ impl Store {
     /// Upsert one publication's chunks. Existing rows keep their vector iff
     /// the content hash is unchanged; rows at seq ≥ chunks.len() are dropped.
     pub fn sync_chunks(&self, pub_id: &str, chunks: &[Chunk]) -> rusqlite::Result<()> {
+        // One transaction per publication: plain autocommit turned every row
+        // into its own fsync, and on the live corpus the writes — not the
+        // chunking — dominated wall time (~5.5 pubs/min, measured
+        // 2026-12-15 on zor-office-5070).
+        let tx = self.conn.unchecked_transaction()?;
         for c in chunks {
-            self.conn.execute(
+            tx.execute(
                 "INSERT INTO chunks (pub_id, seq, heading, start_byte, len, content_hash, text)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
                  ON CONFLICT(pub_id, seq) DO UPDATE SET
@@ -288,11 +293,11 @@ impl Store {
                 ],
             )?;
         }
-        self.conn.execute(
+        tx.execute(
             "DELETE FROM chunks WHERE pub_id = ?1 AND seq >= ?2",
             params![pub_id, chunks.len() as i64],
         )?;
-        Ok(())
+        tx.commit()
     }
 
     /// Drop chunk rows whose publication left the (filtered) catalog.
@@ -326,15 +331,20 @@ impl Store {
         rows.collect()
     }
 
-    /// Persist one embedding (f32 little-endian blob + precomputed norm).
-    pub fn store_vec(&self, pub_id: &str, seq: usize, vec: &[f32]) -> rusqlite::Result<()> {
-        let norm: f32 = vec.iter().map(|v| v * v).sum::<f32>().sqrt();
-        let bytes: Vec<u8> = vec.iter().flat_map(|f| f.to_le_bytes()).collect();
-        self.conn.execute(
-            "UPDATE chunks SET dim = ?1, norm = ?2, vec = ?3 WHERE pub_id = ?4 AND seq = ?5",
-            params![vec.len() as i64, norm as f64, bytes, pub_id, seq as i64],
-        )?;
-        Ok(())
+    /// Store one embed batch's vectors in a single transaction. One
+    /// autocommit per row put an fsync behind every chunk; per batch it is
+    /// one commit.
+    pub fn store_vecs(&self, items: &[(String, usize, Vec<f32>)]) -> rusqlite::Result<()> {
+        let tx = self.conn.unchecked_transaction()?;
+        for (pub_id, seq, vec) in items {
+            let norm: f32 = vec.iter().map(|v| v * v).sum::<f32>().sqrt();
+            let bytes: Vec<u8> = vec.iter().flat_map(|f| f.to_le_bytes()).collect();
+            tx.execute(
+                "UPDATE chunks SET dim = ?1, norm = ?2, vec = ?3 WHERE pub_id = ?4 AND seq = ?5",
+                params![vec.len() as i64, norm as f64, bytes, pub_id, *seq as i64],
+            )?;
+        }
+        tx.commit()
     }
 
     pub fn counts(&self) -> rusqlite::Result<Counts> {
@@ -757,6 +767,7 @@ pub fn build_embeddings(
                 data_dir.join("semantic").join("vectors.db").display()
             ));
         }
+        let mut rows: Vec<(String, usize, Vec<f32>)> = Vec::with_capacity(batch.len());
         for (chunk, vec) in batch.iter().zip(vectors) {
             if vec.len() != dims {
                 return Err(format!(
@@ -765,10 +776,9 @@ pub fn build_embeddings(
                     data_dir.join("semantic").join("vectors.db").display()
                 ));
             }
-            store
-                .store_vec(&chunk.pub_id, chunk.seq, &vec)
-                .map_err(|e| e.to_string())?;
+            rows.push((chunk.pub_id.clone(), chunk.seq, vec));
         }
+        store.store_vecs(&rows).map_err(|e| e.to_string())?;
         embedded_now += batch.len();
         on_progress(before.embedded + embedded_now, before.total);
     }
@@ -1013,12 +1023,11 @@ Tail section.
 
         let batch = store.pending(10).unwrap();
         assert_eq!(batch.len(), chunks.len());
-        for (chunk, text) in batch.iter().zip(chunks.iter()) {
-            store
-                .store_vec(&chunk.pub_id, chunk.seq, &[1.0, 0.0, 0.5])
-                .unwrap();
-            let _ = text;
-        }
+        let items: Vec<(String, usize, Vec<f32>)> = batch
+            .iter()
+            .map(|c| (c.pub_id.clone(), c.seq, vec![1.0, 0.0, 0.5]))
+            .collect();
+        store.store_vecs(&items).unwrap();
         let c1 = store.counts().unwrap();
         assert_eq!(c1.embedded, chunks.len());
         assert!(store.pending(10).unwrap().is_empty());
