@@ -2,7 +2,7 @@
 //!
 //! `vtrex tui` — the ratatui management surface: readiness panel (§7a
 //! rows + next action), config summary (corpus path, management, MCP
-//! port/bind, families), action triggers (verify/extract/build-index
+//! port/bind, families), action triggers (verify/extract/build-index/
 //! with progress lines), connect info (MCP URL + docs pointer).
 //!
 //! Single source of truth (card step 2, same rule as C4): every
@@ -792,7 +792,7 @@ fn footer_section(model: &TuiModel) -> Section {
         )]));
     }
     lines.push(Line::from(vec![Span::styled(
-        "  q quit · c config · 1 verify · 2 extract · 3 build-index",
+        "  q quit · c config · 1 verify · 2 extract · 3 build-index · 4 embeddings",
         dim(),
     )]));
     Section {
@@ -1010,6 +1010,7 @@ fn dashboard_key(model: &mut TuiModel, code: KeyCode) -> Option<Command> {
         KeyCode::Char('1') => Some(trigger(model, "verify")),
         KeyCode::Char('2') => Some(trigger(model, "extract")),
         KeyCode::Char('3') => Some(trigger(model, "build-index")),
+        KeyCode::Char('4') => Some(trigger(model, "build-embeddings")),
         _ => None,
     }
 }
@@ -1529,6 +1530,7 @@ mod tests {
                 base_url: "http://127.0.0.1:1234/v1".to_string(),
                 model: "fixture-model".to_string(),
                 api_key: "c5-seed-marker-7f3a".to_string(),
+                ..Default::default()
             },
             ..Default::default()
         };
@@ -1906,6 +1908,15 @@ mod tests {
         let cmd = handle_key(&mut model, &press(KeyCode::Char('1')));
         assert!(matches!(cmd, Some(Command::Trigger { action: "verify" })));
         assert!(model.message.as_deref().unwrap().contains("verify"));
+
+        // Dashboard: '4' triggers the embeddings build.
+        let cmd = handle_key(&mut model, &press(KeyCode::Char('4')));
+        assert!(matches!(
+            cmd,
+            Some(Command::Trigger {
+                action: "build-embeddings"
+            })
+        ));
 
         // 'c' opens the config view and asks for a config load.
         let cmd = handle_key(&mut model, &press(KeyCode::Char('c')));

@@ -87,7 +87,7 @@ pub enum SearchMode {
 /// search/ask is gated to v1.1 (rev-4 Q3). `api_key` is optional and
 /// secret: only ever at rest in `config.toml` (mode 0600), never logged
 /// (the manual `Debug` impl below masks it).
-#[derive(Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ModelEndpoint {
     /// OpenAI-compatible / Ollama / llama.cpp base URL. Empty = unset.
     #[serde(default)]
@@ -98,6 +98,45 @@ pub struct ModelEndpoint {
     /// Optional API key. Secret — see module docs; never logged.
     #[serde(default)]
     pub api_key: String,
+    /// Embedding model for v1.1 semantic search. Empty = use `model`.
+    #[serde(default)]
+    pub embed_model: String,
+    /// Chat model for v1.1 ask mode. Empty = use `model`.
+    #[serde(default)]
+    pub chat_model: String,
+    /// Embedding dimensions. 0 = auto-detect from the first response.
+    #[serde(default)]
+    pub dims: u32,
+    /// Chunks per /v1/embeddings request during the build action.
+    #[serde(default = "default_batch_size")]
+    pub batch_size: u32,
+    /// Reserved for bounded in-flight embedding requests; S1 embeds
+    /// sequentially and accepts the field for forward compatibility.
+    #[serde(default = "default_concurrency")]
+    pub concurrency: u32,
+}
+
+fn default_batch_size() -> u32 {
+    32
+}
+
+fn default_concurrency() -> u32 {
+    2
+}
+
+impl Default for ModelEndpoint {
+    fn default() -> Self {
+        Self {
+            base_url: String::new(),
+            model: String::new(),
+            api_key: String::new(),
+            embed_model: String::new(),
+            chat_model: String::new(),
+            dims: 0,
+            batch_size: 32,
+            concurrency: 2,
+        }
+    }
 }
 
 /// Manual Debug: the API key must never reach a log line via `{:?}`.
@@ -106,6 +145,11 @@ impl fmt::Debug for ModelEndpoint {
         f.debug_struct("ModelEndpoint")
             .field("base_url", &self.base_url)
             .field("model", &self.model)
+            .field("embed_model", &self.embed_model)
+            .field("chat_model", &self.chat_model)
+            .field("dims", &self.dims)
+            .field("batch_size", &self.batch_size)
+            .field("concurrency", &self.concurrency)
             .field(
                 "api_key",
                 &if self.api_key.is_empty() {
@@ -216,6 +260,14 @@ impl Config {
         let url = self.model.base_url.trim();
         if !(url.is_empty() || url.starts_with("http://") || url.starts_with("https://")) {
             problems.push("model.base_url must be http:// or https:// (or empty)".to_string());
+        }
+        if !self.model.base_url.trim().is_empty() {
+            if self.model.batch_size == 0 {
+                problems.push("model.batch_size must be at least 1 (or unset)".to_string());
+            }
+            if self.model.concurrency == 0 {
+                problems.push("model.concurrency must be at least 1 (or unset)".to_string());
+            }
         }
         if problems.is_empty() {
             Ok(())
@@ -363,6 +415,7 @@ mod tests {
                 base_url: "http://127.0.0.1:1234/v1".to_string(),
                 model: "qwen3-embedding:0.6b".to_string(),
                 api_key: "fixture-secret-value".to_string(),
+                ..Default::default()
             },
             mcp: McpConfig {
                 bind: "100.69.81.92".to_string(),
@@ -485,6 +538,28 @@ mod tests {
         // Empty corpus_path + empty base_url are legal (unconfigured).
         let blank = Config::default();
         assert!(blank.validate().is_ok());
+    }
+
+    #[test]
+    fn model_defaults_survive_old_config_files() {
+        // A v1.0 config.toml without the v1.1 fields must deserialize to
+        // working defaults (batch 32, concurrency 2, dims auto-detect).
+        let dir =
+            std::env::temp_dir().join(format!("vtrex-config-defaults-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+        std::fs::write(
+            &path,
+            "corpus_path = ''\n\n[model]\nbase_url = 'http://127.0.0.1:1234/v1'\nmodel = 'test'\napi_key = ''\n",
+        )
+        .unwrap();
+        let config = load_from(&path).expect("load");
+        assert_eq!(config.model.batch_size, 32);
+        assert_eq!(config.model.concurrency, 2);
+        assert_eq!(config.model.dims, 0);
+        assert_eq!(config.model.embed_model, "");
+        assert!(config.validate().is_ok());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

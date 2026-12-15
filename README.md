@@ -5,14 +5,14 @@
 <h1 align="center">vtrex</h1>
 
 <p align="center">
-  <strong>A single-binary local server that answers field-manual questions over MCP: keyword search across 6,472 public-domain US military manuals, with quoted text, edition status, and links back to the Vault. No cloud calls.</strong>
+  <strong>A single-binary local server that answers field-manual questions over MCP: keyword search across 6,472 public-domain US military manuals, with quoted text, edition status, and links back to the Vault. No cloud calls unless you point it at your own model endpoint.</strong>
 </p>
 
 <p align="center">
   <a href="#mcp-tools"><img src="https://img.shields.io/badge/MCP-Compatible-e5a93c?style=for-the-badge&labelColor=0d1117" alt="MCP Compatible" /></a>
   <a href="#what-this-is"><img src="https://img.shields.io/badge/Corpus-6%2C472%20manuals-7aa889?style=for-the-badge&labelColor=0d1117" alt="6,472 manuals" /></a>
   <a href="#quick-start"><img src="https://img.shields.io/badge/macOS%20%7C%20Linux%20%7C%20Windows-8b949e?style=for-the-badge&labelColor=0d1117" alt="Platforms" /></a>
-  <a href="#limits"><img src="https://img.shields.io/badge/keyword-search%20only%20in%20v1-e5a93c?style=for-the-badge&labelColor=0d1117" alt="v1 scope" /></a>
+  <a href="#limits"><img src="https://img.shields.io/badge/keyword%20%2B%20semantic%20%2B%20ask%20%28v1.1%29-e5a93c?style=for-the-badge&labelColor=0d1117" alt="v1.1 scope" /></a>
 </p>
 
 <p align="center">
@@ -31,13 +31,13 @@
 
 vtrex turns a local copy of the **T.REX ARMS Field Manual Vault** (US military field manuals, doctrinal publications, and technical handbooks) into a fast, offline-first MCP server. One Rust binary. SQLite FTS5 keyword search over the extracted Markdown subset returns matches in milliseconds, each with the publication id, a Vault link, and the passage that matched. Answers quote real text: `read_publication` hands your agent up to ~12,000 characters of Markdown per call, by section heading, by phrase, or from a character offset, so citations stay verifiable.
 
-The four MCP tools and their field names are **identical to the upstream T.REX ARMS vault server**. That is not a claim but a test: the served input schemas round-trip byte-identical to a recorded upstream capture (`docs/parity/upstream-tools-rev1.json`, enforced in `src/mcp_server.rs`).
+The four MCP tools and their field names are **identical to the upstream T.REX ARMS vault server**; v1.1 adds two local tools after them (`semantic_search`, `ask_vault`) and leaves the four frozen. That is not a claim but a test: the served input schemas round-trip byte-identical to a recorded upstream capture (`docs/parity/upstream-tools-rev1.json`, enforced in `src/mcp_server.rs`).
 
 Three things worth knowing up front:
 
 - The installer does the heavy lifting: it fetches the corpus for you (direct ~787 MB download of the Markdown subset, or it can save the full-collection ~108 GB torrent to your Desktop for your own client), verifies it against the published manifest, extracts, indexes, and starts the daemon.
-- Search is keyword search in v1. Semantic/ask mode is a v1.1 item; the model-endpoint config field already exists for it.
-- It binds `127.0.0.1` by default and makes no external calls. The verify gate quarantines mismatched files; it never deletes anything.
+- Keyword search needs no model. v1.1 adds semantic search and grounded answers (`semantic_search`, `ask_vault`) on top of a model endpoint you configure yourself; build vectors once with `POST /api/build-embeddings` (TUI key 4).
+- It binds `127.0.0.1` by default and makes no external calls unless you configure a `[model]` endpoint (semantic search and ask call it; keyword search never does). The verify gate quarantines mismatched files; it never deletes anything.
 
 ## Quick Start
 
@@ -90,7 +90,7 @@ The MCP endpoint is `http://127.0.0.1:8420/mcp` (stateless streamable-HTTP, no s
 
 ## MCP tools
 
-Four tools, field-identical to the upstream vault:
+The four tools below are field-identical to the upstream vault. v1.1 adds two local tools after them:
 
 | Tool | What it does | Arguments |
 | :--- | :--- | :--- |
@@ -98,6 +98,10 @@ Four tools, field-identical to the upstream vault:
 | `get_publication` | One publication's details: designation, title, edition, status, proponent, purpose, its other editions, its table of contents with page numbers, and links to its Vault page, PDF, and EPUB. | `id` (required) |
 | `read_publication` | Up to ~12,000 characters of a publication as Markdown with headings and tables: a section by heading (`find`), words in the text (`find`), or from a character offset (`start`, including a previous answer's continue offset). | `id` (required), `find`, `start` |
 | `get_citations` | The publications one publication cites (with how often, and whether the Vault holds them), and the Vault's publications that cite it. | `id` (required) |
+| `semantic_search` | Meaning search over the built vectors (v1.1): ranks chunks by similarity and returns each publication's best section with a score. Needs a `[model]` endpoint and built vectors. | `query`, `k` (1-25, default 10) |
+| `ask_vault` | Grounded question answering (v1.1): hybrid retrieval (vectors + keyword index) selects passages, the configured model answers from them only, cites `[pub_id]`, and lists the sources. Needs a `[model]` endpoint and built vectors. | `question`, `k` (1-12, default 6) |
+
+Both v1.1 tools need vectors built once (`POST /api/build-embeddings` or TUI key 4). With no `[model]` endpoint configured they return the next step instead of guessing; keyword search never calls out.
 
 ## Client Configuration
 
@@ -129,7 +133,7 @@ The URL is the whole configuration. Use it wherever your build accepts a streama
 <details>
 <summary><strong>Direct HTTP (scripts, tests, other runtimes)</strong></summary>
 
-The control API is plain HTTP on the same port: `GET /healthz`, `GET /api/status` (progress: `action.phase`/`done`/`total`/`message`), `POST /api/verify`, `POST /api/extract`, `POST /api/build-index` (202, or 409 while one action runs), `GET/PUT /api/config` (secrets masked), `GET /api/connect`, `GET /docs`.
+The control API is plain HTTP on the same port: `GET /healthz`, `GET /api/status` (progress: `action.phase`/`done`/`total`/`message`), `POST /api/verify`, `POST /api/extract`, `POST /api/build-index`, `POST /api/build-embeddings` (202, or 409 while one action runs), `GET/PUT /api/config` (secrets masked), `GET /api/connect`, `GET /docs`.
 
 </details>
 
@@ -163,13 +167,13 @@ vtrex verify | extract | build-index | install-service
 
 ## Data and privacy
 
-Everything is local: corpus, index, and config live under `~/.local/share/fmv` on your machine. The server binds `127.0.0.1` by default, makes no external calls, and collects nothing. Keyword search needs no model; a `[model]` endpoint field exists in the config for the planned semantic mode, and API keys set there are masked in every config read (`GET /api/config` shows a `<redacted>` sentinel that a whole-object `PUT` preserves).
+Everything is local: corpus, index, and config live under `~/.local/share/fmv` on your machine. The server binds `127.0.0.1` by default, makes no external calls unless you configure a `[model]` endpoint, and collects nothing. Keyword search needs no model; v1.1 semantic search and ask call only the endpoint you set in `[model]`, and API keys set there are masked in every config read (`GET /api/config` shows a `<redacted>` sentinel that a whole-object `PUT` preserves).
 
 ## Limits
 
 Honest list, because the gaps are part of the design:
 
-- **Keyword search only in v1** (SQLite FTS5, porter tokenizer). Semantic search and cited-answer mode are v1.1.
+- **Semantic search and ask need your own model endpoint** (v1.1). Keyword search (SQLite FTS5, porter tokenizer) stays the zero-setup default; `semantic_search`/`ask_vault` call only the endpoint you configure under `[model]`, over vectors built once (`POST /api/build-embeddings`, TUI key 4).
 - **The Markdown corpus omits figures**; captions remain and the PDF links stay reachable. Figures are served by the companion ZIM tooling (`fmv_zim`, a separate project on Kiwix-format archives). See `AI_APPS.md` for how an agent delivers and annotates figures.
 - **Glyph artifacts** in the source text (a `1` sometimes renders as `l` and vice versa). Query-side numeric expansion is a v1.1 item; results are never blanket-substituted ("platoon" has a legitimate `l`).
 - **Linux `aarch64` binaries are not published** yet (x86_64 only).

@@ -490,7 +490,7 @@ mod impl_gui {
         // -- the ONE model-endpoint form (§7b) --------------------------------
         ui.heading("Model endpoint");
         ui.label(
-            "Any OpenAI-compatible endpoint. Semantic/ask ships in v1.1 once keyword parity is proven.",
+            "Any OpenAI-compatible endpoint. Semantic search and ask need vectors built once: POST /api/build-embeddings or TUI key 4.",
         );
         ui.label("Base URL");
         ui.add(
@@ -682,6 +682,7 @@ mod impl_gui {
                     base_url: "http://127.0.0.1:11434/v1".to_string(),
                     model: "fixture-model".to_string(),
                     api_key: "c6-seed-marker-7f3a".to_string(),
+                    ..Default::default()
                 },
                 ..Default::default()
             };
@@ -755,6 +756,7 @@ mod impl_gui {
                     base_url: String::new(),
                     model: String::new(),
                     api_key: "c6-seed-marker-7f3a".to_string(),
+                    ..Default::default()
                 },
                 ..Default::default()
             };

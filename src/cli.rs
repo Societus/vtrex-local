@@ -749,6 +749,7 @@ mod tests {
                 base_url: "http://127.0.0.1:1234/v1".to_string(),
                 model: "fixture-model".to_string(),
                 api_key: "c4-clobber-key".to_string(),
+                ..Default::default()
             },
             mcp: config::McpConfig {
                 bind: "100.69.81.92".to_string(),

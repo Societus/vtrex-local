@@ -140,7 +140,7 @@ pub fn query(db_path: &Path, pattern: &str, limit: usize) -> rusqlite::Result<Ve
 
 /// Strip the leading YAML frontmatter block (`---` … `---` on their own
 /// lines; LF or CRLF). No opening or no closing delimiter → unchanged.
-fn strip_frontmatter(text: &str) -> &str {
+pub(crate) fn strip_frontmatter(text: &str) -> &str {
     if !text.starts_with("---") {
         return text;
     }

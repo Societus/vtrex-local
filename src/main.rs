@@ -31,6 +31,7 @@ mod gui;
 mod massguard;
 mod mcp_server;
 mod mcp_tools;
+mod semantic;
 mod tui;
 mod verify;
 

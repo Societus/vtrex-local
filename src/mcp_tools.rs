@@ -119,6 +119,7 @@ use std::sync::Arc;
 use rmcp::model::{CallToolResult, ContentBlock};
 
 use crate::catalog::{self, Catalog, Pub};
+use crate::config::ModelEndpoint;
 use crate::control::AppState;
 use crate::fts;
 
@@ -140,7 +141,7 @@ const DENSE_WINDOW: usize = 4_000;
 const DENSE_STEP: usize = 500;
 
 /// What a tool run produced.
-enum Outcome {
+pub(crate) enum Outcome {
     /// Plain success content (upstream: isError absent/false).
     Text(String),
     /// Argument validation failure (upstream: isError=true).
@@ -203,9 +204,11 @@ fn execute(
         "get_publication" => get_publication(args, catalog, state),
         "read_publication" => read_publication(args, catalog, state),
         "get_citations" => get_citations(args, catalog),
+        "semantic_search" => semantic_search(args, catalog, state),
+        "ask_vault" => ask_vault(args, catalog, state),
         other => Outcome::Text(format!(
             "Unknown tool '{other}'. The Vault serves: search_vault, get_publication, \
-             read_publication, get_citations."
+             read_publication, get_citations, semantic_search, ask_vault."
         )),
     }
 }
@@ -1347,6 +1350,297 @@ fn vault_url(id: &str) -> String {
     )
 }
 
+// ---------------------------------------------------------------------------
+// semantic_search (v1.1 — additive; the four upstream tools stay frozen)
+// ---------------------------------------------------------------------------
+
+const SEMANTIC_K_DEFAULT: i64 = 10;
+const SEMANTIC_K_MAX: i64 = 25;
+
+pub(crate) fn semantic_search(
+    args: Option<&serde_json::Map<String, serde_json::Value>>,
+    catalog: &Arc<Catalog>,
+    state: &AppState,
+) -> Outcome {
+    let Some(query) = arg_str(args, "query").filter(|q| !q.trim().is_empty()) else {
+        return validation("semantic_search", "query", "Field required");
+    };
+    let k = match arg_int(args, "k") {
+        Err(e) => return validation("semantic_search", "k", &e),
+        Ok(Some(v)) if !(1..=SEMANTIC_K_MAX).contains(&v) => {
+            return validation(
+                "semantic_search",
+                "k",
+                &format!("expected 1..={SEMANTIC_K_MAX}"),
+            )
+        }
+        Ok(v) => v.unwrap_or(SEMANTIC_K_DEFAULT),
+    };
+    let cfg = state.read_config();
+    let data_dir = state.data_dir_path().to_path_buf();
+    let hits = match crate::semantic::search_chunks(&data_dir, &cfg.model, &query, k as usize) {
+        Ok(hits) => hits,
+        Err(message) => return Outcome::Text(message),
+    };
+    let counts = crate::semantic::Store::counts_if_exists(&data_dir);
+    let mut out = format!(
+        "semantic search: top {} chunk{} across the Vault ({} vectors scanned)\n",
+        hits.len(),
+        if hits.len() == 1 { "" } else { "s" },
+        counts.embedded
+    );
+    let mut pubs = std::collections::BTreeSet::new();
+    for hit in &hits {
+        match catalog.get(&hit.pub_id) {
+            Some(pub_) => {
+                pubs.insert(hit.pub_id.clone());
+                out.push_str(&format!(
+                    "\n## {} {}\nid: {} · score {:.3} · section: {}\n{}\n{}\n",
+                    pub_.designation,
+                    pub_.title,
+                    hit.pub_id,
+                    hit.score,
+                    if hit.heading.is_empty() {
+                        "(top)"
+                    } else {
+                        &hit.heading
+                    },
+                    hit.snippet,
+                    vault_url(&hit.pub_id),
+                ));
+            }
+            None => {
+                out.push_str(&format!(
+                    "\nid: {} · score {:.3} (stale: publication left the catalog — rebuild embeddings)\n{}\n",
+                    hit.pub_id,
+                    hit.score,
+                    vault_url(&hit.pub_id)
+                ));
+            }
+        }
+    }
+    if !pubs.is_empty() {
+        out.push_str(&format!(
+            "\n{} publication{} matched. For full text: read_publication with the id.",
+            pubs.len(),
+            if pubs.len() == 1 { "" } else { "s" }
+        ));
+    }
+    Outcome::Text(out)
+}
+
+// ---------------------------------------------------------------------------
+// ask_vault (v1.1 — additive; the four upstream tools stay frozen)
+// ---------------------------------------------------------------------------
+
+const ASK_K_DEFAULT: i64 = 6;
+const ASK_K_MAX: i64 = 12;
+
+/// One grounding passage for the ask prompt: the full chunk text (the
+/// display snippet is for search output only) plus its section heading.
+struct Passage {
+    pub_id: String,
+    heading: String,
+    text: String,
+}
+
+/// Hybrid retrieval for ask: the semantic side (cosine over the built
+/// vectors) first, then the keyword side fills any remaining slots with
+/// FTS-ranked publications the semantic side missed. One passage per
+/// publication — the best-scoring chunk for semantic hits, the first
+/// stored chunk for keyword-only pubs. Errors name the next action (they
+/// inherit `search_chunks` wording); a missing keyword index degrades
+/// the supplement, never the answer (readiness tracks the index apart).
+fn ask_passages(
+    data_dir: &Path,
+    model: &ModelEndpoint,
+    question: &str,
+    k: usize,
+) -> Result<Vec<Passage>, String> {
+    let mut passages: Vec<Passage> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+
+    // Semantic side: ask for 2k hits so per-publication dedup still has a
+    // chance to fill k passages.
+    let hits = crate::semantic::search_chunks(data_dir, model, question, k * 2)?;
+    let store = crate::semantic::Store::open(data_dir)
+        .map_err(|e| format!("could not open vector store: {e}"))?;
+    for hit in &hits {
+        if passages.len() >= k {
+            break;
+        }
+        if !seen.insert(hit.pub_id.clone()) {
+            continue;
+        }
+        let (heading, text) = store
+            .chunk_get(&hit.pub_id, hit.seq)
+            .map_err(|e| e.to_string())?
+            .unwrap_or_default();
+        passages.push(Passage {
+            pub_id: hit.pub_id.clone(),
+            heading,
+            text,
+        });
+    }
+
+    // Keyword side: the same FTS expression search_vault builds.
+    if passages.len() < k {
+        if let Some(pattern) = build_match(question) {
+            let db = data_dir.join("index").join("fts5.db");
+            if db.is_file() {
+                // 4x headroom: top ranks overlap the semantic hits often.
+                let ids = fts::query(&db, &pattern, k * 4).unwrap_or_default();
+                for id in ids {
+                    if passages.len() >= k {
+                        break;
+                    }
+                    if !seen.insert(id.clone()) {
+                        continue;
+                    }
+                    // Keyword-only pub: its first stored chunk.
+                    let Some((heading, text)) =
+                        store.chunk_get(&id, 0).map_err(|e| e.to_string())?
+                    else {
+                        continue;
+                    };
+                    passages.push(Passage {
+                        pub_id: id,
+                        heading,
+                        text,
+                    });
+                }
+            }
+        }
+    }
+    Ok(passages)
+}
+
+/// The grounding protocol for the ask prompt: passages only, cite by id,
+/// admit gaps. Kept as a system turn so the user turn stays pure data.
+fn build_ask_prompt(question: &str, passages: &[Passage]) -> Vec<crate::semantic::ChatMessage> {
+    let mut user = format!("Question: {question}\n");
+    for (i, p) in passages.iter().enumerate() {
+        let heading = if p.heading.is_empty() {
+            "(top)"
+        } else {
+            &p.heading
+        };
+        user.push_str(&format!(
+            "\nPassage {} [{}] — section: {heading}\n{}\n",
+            i + 1,
+            p.pub_id,
+            p.text
+        ));
+    }
+    vec![
+        crate::semantic::ChatMessage {
+            role: "system".to_string(),
+            content: "You are a research assistant for the T.REX ARMS Field Manual Vault. \
+Answer the question using ONLY the passages supplied below. Cite each source with its \
+publication id in square brackets, e.g. [pub_id]. If the passages do not answer the \
+question, say that the Vault passages do not cover it — do not guess and do not use \
+outside knowledge."
+                .to_string(),
+        },
+        crate::semantic::ChatMessage {
+            role: "user".to_string(),
+            content: user,
+        },
+    ]
+}
+
+/// Cited publication ids from the model's answer: every bracketed token
+/// that exactly matches a supplied passage id, first-seen order, deduped.
+/// Unknown bracket tokens are prose, not cites.
+fn parse_citations(answer: &str, supplied: &[String]) -> Vec<String> {
+    let mut cited: Vec<String> = Vec::new();
+    let mut rest = answer;
+    while let Some(open) = rest.find('[') {
+        let after = &rest[open + 1..];
+        let Some(close) = after.find(']') else { break };
+        let span = &after[..close];
+        for token in span.split([',', ';', '\n', '\r', '\t', ' ']) {
+            if token.is_empty() {
+                continue;
+            }
+            if supplied.iter().any(|id| id == token) && !cited.iter().any(|c| c == token) {
+                cited.push(token.to_string());
+            }
+        }
+        rest = &after[close + 1..];
+    }
+    cited
+}
+
+pub(crate) fn ask_vault(
+    args: Option<&serde_json::Map<String, serde_json::Value>>,
+    catalog: &Arc<Catalog>,
+    state: &AppState,
+) -> Outcome {
+    let Some(question) = arg_str(args, "question").filter(|q| !q.trim().is_empty()) else {
+        return validation("ask_vault", "question", "Field required");
+    };
+    let k = match arg_int(args, "k") {
+        Err(e) => return validation("ask_vault", "k", &e),
+        Ok(Some(v)) if !(1..=ASK_K_MAX).contains(&v) => {
+            return validation("ask_vault", "k", &format!("expected 1..={ASK_K_MAX}"))
+        }
+        Ok(v) => v.unwrap_or(ASK_K_DEFAULT),
+    };
+    let cfg = state.read_config();
+    if cfg.model.base_url.trim().is_empty() || cfg.model.model.is_empty() {
+        return Outcome::Text(
+            "ask is not configured: set [model] base_url and model in config.toml".to_string(),
+        );
+    }
+    let data_dir = state.data_dir_path().to_path_buf();
+    let passages = match ask_passages(&data_dir, &cfg.model, &question, k as usize) {
+        Ok(passages) if !passages.is_empty() => passages,
+        Ok(_) => {
+            return Outcome::Text(
+                "ask found no passages for this question — try search_vault for keyword \
+matches, or rephrase the question"
+                    .to_string(),
+            );
+        }
+        Err(message) => return Outcome::Text(message),
+    };
+    let client = crate::semantic::ChatClient::new(&cfg.model);
+    let answer = match client.complete(&build_ask_prompt(&question, &passages)) {
+        Ok(answer) if !answer.trim().is_empty() => answer,
+        Ok(_) => {
+            return Outcome::Text(
+                "the chat model returned an empty answer — retry, or check [model] chat_model"
+                    .to_string(),
+            );
+        }
+        Err(message) => return Outcome::Text(message),
+    };
+    // Sources: what the answer cited; if it cited nothing, fall back to
+    // every supplied passage so provenance never disappears.
+    let supplied: Vec<String> = passages.iter().map(|p| p.pub_id.clone()).collect();
+    let cited = parse_citations(&answer, &supplied);
+    let sources: Vec<String> = if cited.is_empty() { supplied } else { cited };
+    let mut out = answer.trim().to_string();
+    out.push_str("\n\nSources:\n");
+    for id in &sources {
+        match catalog.get(id) {
+            Some(pub_) => out.push_str(&format!(
+                "- {}: {} (id: {}) {}\n",
+                pub_.designation,
+                pub_.title,
+                id,
+                vault_url(id)
+            )),
+            None => out.push_str(&format!(
+                "- {id} (stale: publication left the catalog — rebuild embeddings) {}\n",
+                vault_url(id)
+            )),
+        }
+    }
+    Outcome::Text(out)
+}
+
 /// Branch display names (probe corpus: "Navy", "Army", "Joint",
 /// "Air Force"; "Marine Corps" is the documented guess for usmc — no
 /// usmc pub was in the probe corpus).
@@ -2411,5 +2705,61 @@ src_fit,Fit to Serve,pub_a,1\n";
         assert!(charlie.contains("Nothing in the Vault."), "{charlie}");
 
         cleanup(&root);
+    }
+
+    #[test]
+    fn ask_prompt_labels_passages_with_ids_and_sections() {
+        let passages = vec![
+            Passage {
+                pub_id: "pub_a1".to_string(),
+                heading: "Chapter".to_string(),
+                text: "rocks and fish".to_string(),
+            },
+            Passage {
+                pub_id: "pub_b2".to_string(),
+                heading: String::new(),
+                text: "second body".to_string(),
+            },
+        ];
+        let messages = build_ask_prompt("what about rocks?", &passages);
+        assert_eq!(messages.len(), 2);
+        assert_eq!(messages[0].role, "system");
+        assert!(
+            messages[0].content.contains("ONLY"),
+            "{}",
+            messages[0].content
+        );
+        assert!(
+            messages[0].content.contains("[pub_id]"),
+            "{}",
+            messages[0].content
+        );
+        let user = &messages[1].content;
+        assert!(user.contains("Question: what about rocks?"), "{user}");
+        assert!(
+            user.contains("Passage 1 [pub_a1] — section: Chapter"),
+            "{user}"
+        );
+        assert!(
+            user.contains("Passage 2 [pub_b2] — section: (top)"),
+            "{user}"
+        );
+        assert!(user.contains("rocks and fish"), "{user}");
+        assert!(user.contains("second body"), "{user}");
+    }
+
+    #[test]
+    fn parse_citations_pulls_supplied_ids_in_order_and_dedupes() {
+        let supplied = vec![
+            "pub_a1".to_string(),
+            "pub_b2".to_string(),
+            "undated_x".to_string(),
+        ];
+        let answer = "First [pub_b2], then [pub_a1]; again [pub_b2], plus prose [not_a_pub] and [pub_a1,pub_b2].";
+        assert_eq!(
+            parse_citations(answer, &supplied),
+            vec!["pub_b2".to_string(), "pub_a1".to_string()]
+        );
+        assert!(parse_citations("no brackets at all", &supplied).is_empty());
     }
 }

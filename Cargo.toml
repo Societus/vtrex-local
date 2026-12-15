@@ -26,8 +26,10 @@ repository = "https://base.societus.club/societus/vtrex-local"
 #       the TUI ships in the default (headless) build: headless is
 #       first-class (constraint 7), and the `gui` feature stays
 #       untouched by this card. src/tui.rs widens ureq's client use to
-#       the TUI's /api/* calls (same shape as C4's status path); the
-#       daemon's serve path still never executes any of it.
+#       the TUI's /api/* calls (same shape as C4's status path).
+#   v1.1 semantic (2026-12-15 plan): the daemon's build-embeddings action
+#       and the ask path call the operator-configured [model] endpoint
+#       with ureq — outbound only; ureq remains the one HTTP client.
 #   C6: eframe + open landed BEHIND the `gui` feature (default off) —
 #       the GUI's stack (eframe re-exports egui ^0.35; the glow backend
 #       per spec §1's verified winit+glow path) + `open` for the docs

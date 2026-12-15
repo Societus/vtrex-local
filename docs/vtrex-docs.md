@@ -20,7 +20,7 @@ Paste that address into whatever assistant you use; for Hermes, the one line is:
 hermes config set mcp_servers.fmv_local.url http://127.0.0.1:8420/mcp
 ```
 
-Search. Keyword search works the day you install it, in milliseconds, across about 6,500 manuals. (Asking with cited answers and meaning-based search arrive in v1.1; the field that unlocks them ships today.)
+Search. Keyword search works the day you install it, in milliseconds, across about 6,500 manuals. (Meaning-based search and grounded answers ship in v1.1, on a model endpoint you configure yourself; keyword search needs none of that.)
 
 That is the whole procedure: one long download, one install, one verify action, one address, one search. Everything below assumes you want the long version.
 
@@ -32,7 +32,7 @@ The Quickstart is the short path; this section is the long one. What the daemon 
 
 vtrex turns the T.REX ARMS Field Manual Vault into a local corpus your AI assistant can search. The vault is a 108 GB torrent of military field manuals; vtrex indexes the Markdown subset, verifies every file against the torrent's own checksum manifest, and serves the result over MCP to whatever client you point at it. It downloads nothing, converts nothing, and keeps every byte of corpus data on your disk. (One daemon, one config file, one folder of Markdown: the failure modes are few, and the fix for most of them is "run verify again.")
 
-Four tools cross the wire: `search_vault`, `get_publication`, `read_publication`, and `get_citations`, with the same field names the upstream vault uses. The daemon runs under systemd, restarts on failure, and the control API plus docs stay reachable over tailnet when you want them off-box. (Headless is not a degraded mode here; it is the default mode. The GUI is a guest.)
+The four upstream tools cross the wire: `search_vault`, `get_publication`, `read_publication`, and `get_citations`, with the same field names the upstream vault uses, and v1.1 adds two local tools after them: `semantic_search` and `ask_vault`. The daemon runs under systemd, restarts on failure, and the control API plus docs stay reachable over tailnet when you want them off-box. (Headless is not a degraded mode here; it is the default mode. The GUI is a guest.)
 
 ### Installing
 
@@ -60,7 +60,7 @@ The keyword index is SQLite FTS5 with a porter tokenizer: millisecond queries ac
 
 ### Connecting your AI
 
-The daemon speaks MCP over stateless streamable-HTTP at POST /mcp, with the same four tools the upstream vault exposes, and the default address is the one your client wants on day one (a tailnet bind changes the host, not the shape):
+The daemon speaks MCP over stateless streamable-HTTP at POST /mcp, with the same four tools the upstream vault exposes plus two v1.1 additions (`semantic_search`, `ask_vault`), and the default address is the one your client wants on day one (a tailnet bind changes the host, not the shape):
 
 ```
 http://127.0.0.1:8420/mcp
@@ -76,9 +76,9 @@ Claude, ChatGPT developer mode, and Grok all accept MCP server configuration; pa
 
 ### Searching and asking
 
-Keyword search works the day you install it. FTS5 gives you millisecond full-text across ~6,500 manuals with phrase queries and family filters, and the four MCP tools return the same fields as upstream, spot-checked document by document against the live vault by the parity harness. (Keyword parity came first because it is the bar semantic search has to clear before it ships; modesty had nothing to do with it.)
+Keyword search works the day you install it. FTS5 gives you millisecond full-text across ~6,500 manuals with phrase queries and family filters, and the four upstream MCP tools return the same fields as upstream, spot-checked document by document against the live vault by the parity harness. (Keyword parity came first because it is the bar semantic search has to clear before it ships; modesty had nothing to do with it.)
 
-Semantic search and ask-with-citations arrive in v1.1, gated behind proven keyword parity. The model endpoint field ships in v1: point it at any OpenAI-compatible endpoint (Ollama, llama.cpp, or a full chat model), let the dimensions auto-detect or set them by hand, and when the vectors are built, meaning search plus citation-backed answers switch on. (Yes, a full chat model is a supported configuration; "even if it is a full llm model" is the spec's phrasing, and it is honored.)
+Semantic search and grounded answers ship in v1.1, on top of your own model endpoint. Point `[model]` at any OpenAI-compatible server (Ollama, llama.cpp, or a full chat model), let the dimensions auto-detect or set them by hand, and build vectors once from the TUI (key 4) or `POST /api/build-embeddings`. `semantic_search` ranks chunks by meaning; `ask_vault` answers from the retrieved passages only, cites each source as `[pub_id]`, and lists the sources at the end. With no endpoint configured, both tools return the next step to run instead of guessing. (Yes, a full chat model is a supported configuration; "even if it is a full llm model" is the spec's phrasing, and it is honored.)
 
 ### Honest limits
 

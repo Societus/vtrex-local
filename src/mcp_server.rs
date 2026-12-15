@@ -128,6 +128,45 @@ fn bool_hint(map: &serde_json::Map<String, serde_json::Value>, key: &str) -> Opt
     map.get(key).and_then(serde_json::Value::as_bool)
 }
 
+/// The v1.1 additive tools — our own schemas, appended after the four
+/// frozen upstream entries (parity divergence class: additive tools).
+fn vtrex_tools() -> Vec<Tool> {
+    vec![
+        tool_from_fixture(&serde_json::json!({
+            "name": "semantic_search",
+            "description": "Meaning search over the Vault's chunk vectors (v1.1). Embeds the query via the configured [model] endpoint, ranks chunks by cosine similarity, and returns the best section per publication with a similarity score. Requires built vectors: run POST /api/build-embeddings (or TUI key 4) once after indexing.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "query": { "type": "string", "description": "Free-text meaning query" },
+                    "k": { "type": "integer", "description": "Max chunks to return, 1-25 (default 10)" }
+                },
+                "required": ["query"]
+            }
+        })),
+        tool_from_fixture(&serde_json::json!({
+            "name": "ask_vault",
+            "description": "Question answering grounded in Vault passages (v1.1). Hybrid retrieval (semantic vectors + keyword index) selects passages; the configured [model] endpoint answers from those passages only, cites each source as [pub_id], and the reply lists the sources. Requires built vectors: run POST /api/build-embeddings (or TUI key 4) once after indexing.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "question": { "type": "string", "description": "The question to answer from the Vault" },
+                    "k": { "type": "integer", "description": "Passages to retrieve, 1-12 (default 6)" }
+                },
+                "required": ["question"]
+            }
+        })),
+    ]
+}
+
+/// Everything `tools/list` serves: the four upstream-identical tools first
+/// (parity), then the additive v1.1 tools.
+fn all_tools() -> Vec<Tool> {
+    let mut tools = fixture_tools();
+    tools.extend(vtrex_tools());
+    tools
+}
+
 /// The four rev-1 §7.2 tool definitions, parsed once from the committed
 /// fixture and served verbatim by `tools/list`.
 pub fn fixture_tools() -> Vec<Tool> {
@@ -172,7 +211,7 @@ impl ServerHandler for VtrexServer {
         _context: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, ErrorData> {
         Ok(ListToolsResult {
-            tools: fixture_tools(),
+            tools: all_tools(),
             ..Default::default()
         })
     }
@@ -222,7 +261,7 @@ pub fn health_payload() -> serde_json::Value {
             "transport": "streamable-http",
             "stateless": true,
         },
-        "tools": fixture_tools().len(),
+        "tools": all_tools().len(),
         "corpus": "not loaded — catalog/verify/index land in M1",
     })
 }
@@ -349,7 +388,7 @@ mod tests {
         let payload = health_payload();
         assert_eq!(payload["status"], "ok");
         assert_eq!(payload["server"], "vtrex-local");
-        assert_eq!(payload["tools"], 4);
+        assert_eq!(payload["tools"], 6);
         assert_eq!(payload["mcp"]["stateless"], true);
         assert!(payload["corpus"].as_str().unwrap().contains("not loaded"));
     }

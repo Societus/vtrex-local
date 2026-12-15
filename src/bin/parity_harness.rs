@@ -184,7 +184,7 @@ fn civil_from_days(z: i64) -> (i64, u32, u32) {
 // Verdicts + report rows
 // ---------------------------------------------------------------------------
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Verdict {
     Match,
     /// Recorded, not a failure (expected category or documented data drift).
@@ -2043,22 +2043,38 @@ fn compare_tools_list(local_tools: &Value, fixture_tools: &Value, rows: &mut Vec
         .unwrap_or_default();
 
     let names_same = fixture_names == local_names;
+    // v1.1 additive-tools class: the fixture's entries must be the local
+    // list's same-order prefix; extra local tools are recorded as a
+    // divergence, never a failure. The per-tool field loop below still
+    // enforces byte-identity for every upstream entry.
+    let additive = !names_same
+        && local_names.len() > fixture_names.len()
+        && fixture_names
+            .iter()
+            .enumerate()
+            .all(|(i, name)| local_names.get(i) == Some(name));
+    let (verdict, note) = if names_same {
+        (Verdict::Match, String::new())
+    } else if additive {
+        let extras = local_names[fixture_names.len()..].join(", ");
+        (
+            Verdict::Divergence,
+            format!("additive tools; upstream four untouched (local extras: {extras})"),
+        )
+    } else {
+        (
+            Verdict::Mismatch,
+            "tool surface differs from the rev-1 fixture".to_string(),
+        )
+    };
     rows.push(Row::new(
         "tools/list names+order",
         &fixture_names.join(", "),
         &local_names.join(", "),
-        if names_same {
-            Verdict::Match
-        } else {
-            Verdict::Mismatch
-        },
-        if names_same {
-            ""
-        } else {
-            "tool surface differs from the rev-1 fixture"
-        },
+        verdict,
+        &note,
     ));
-    ok &= names_same;
+    ok &= names_same || additive;
 
     for fixture in fixture_tools
         .as_array()
@@ -2568,4 +2584,51 @@ fn read_corpus_index(corpus_dir: &Path) -> Result<Vec<CorpusPub>, String> {
         return Err("no publications in the runtime index.csv".to_string());
     }
     Ok(pubs)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn names_json(names: &[&str]) -> serde_json::Value {
+        serde_json::json!(names
+            .iter()
+            .map(|name| serde_json::json!({ "name": name }))
+            .collect::<Vec<_>>())
+    }
+
+    #[test]
+    fn tools_list_treats_additive_extras_as_divergence_not_failure() {
+        let fixture = names_json(&["search_vault", "get_publication"]);
+        let mut rows = Vec::new();
+
+        // Exact match stays a match.
+        assert!(compare_tools_list(&fixture, &fixture, &mut rows));
+        assert_eq!(rows[0].verdict, Verdict::Match);
+
+        // Additive extras after the fixture prefix: divergence, still ok.
+        rows.clear();
+        let local = names_json(&[
+            "search_vault",
+            "get_publication",
+            "semantic_search",
+            "ask_vault",
+        ]);
+        assert!(compare_tools_list(&local, &fixture, &mut rows));
+        assert_eq!(rows[0].verdict, Verdict::Divergence);
+        assert!(rows[0].note.contains("additive tools"));
+        assert!(rows[0].note.contains("semantic_search, ask_vault"));
+
+        // Extras in the wrong position: mismatch (the prefix rule fails).
+        rows.clear();
+        let reordered = names_json(&["semantic_search", "search_vault", "get_publication"]);
+        assert!(!compare_tools_list(&reordered, &fixture, &mut rows));
+        assert_eq!(rows[0].verdict, Verdict::Mismatch);
+
+        // A missing upstream entry: mismatch, as before.
+        rows.clear();
+        let missing = names_json(&["search_vault"]);
+        assert!(!compare_tools_list(&missing, &fixture, &mut rows));
+        assert_eq!(rows[0].verdict, Verdict::Mismatch);
+    }
 }

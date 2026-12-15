@@ -271,6 +271,7 @@ pub fn app(state: AppState) -> Router {
         .route("/api/verify", post(start_verify))
         .route("/api/extract", post(start_extract))
         .route("/api/build-index", post(start_build_index))
+        .route("/api/build-embeddings", post(start_build_embeddings))
         .with_state(state)
         .merge(mcp_routes)
 }
@@ -447,16 +448,44 @@ fn readiness_rows(state: &AppState) -> Vec<ReadinessRow> {
 
     // 5. Semantic (v1.1) — informational; never gates v1 readiness.
     let model_configured = !cfg.model.base_url.is_empty() && !cfg.model.model.is_empty();
+    let counts = crate::semantic::Store::counts_if_exists(&data_dir);
+    let (ready, detail, next_action) = if !model_configured {
+        (
+            false,
+            "v1.1 feature — no model endpoint configured; keyword search is the v1 default"
+                .to_string(),
+            None,
+        )
+    } else if counts.total == 0 {
+        (
+            false,
+            "model endpoint configured; no chunk vectors built yet".to_string(),
+            Some("run POST /api/build-embeddings (TUI key 4)".to_string()),
+        )
+    } else if counts.embedded < counts.total {
+        (
+            false,
+            format!(
+                "{} of {} chunks embedded — the build resumes where it stopped",
+                counts.embedded, counts.total
+            ),
+            Some("re-run POST /api/build-embeddings (TUI key 4) to finish".to_string()),
+        )
+    } else {
+        (
+            true,
+            format!(
+                "{} chunks embedded — semantic search and ask are available",
+                counts.embedded
+            ),
+            None,
+        )
+    };
     rows.push(ReadinessRow {
         check: SEMANTIC_CHECK,
-        ready: false,
-        detail: if model_configured {
-            "planned for v1.1 — model endpoint configured; vector search ships in v1.1".to_string()
-        } else {
-            "planned for v1.1 — no model endpoint configured; keyword search is the v1 default"
-                .to_string()
-        },
-        next_action: None,
+        ready,
+        detail,
+        next_action,
     });
 
     // 6. MCP server: live by definition while we are serving.
@@ -596,6 +625,12 @@ async fn start_build_index(State(state): State<AppState>) -> (StatusCode, Json<s
     start_action(state, "build-index")
 }
 
+async fn start_build_embeddings(
+    State(state): State<AppState>,
+) -> (StatusCode, Json<serde_json::Value>) {
+    start_action(state, "build-embeddings")
+}
+
 /// Single-flight action start: 202 + background run, or 409 when busy.
 fn start_action(state: AppState, action: &'static str) -> (StatusCode, Json<serde_json::Value>) {
     {
@@ -661,6 +696,18 @@ fn now_ms() -> u64 {
 /// The action body (blocking; runs on the blocking pool). Returns the
 /// summary message on success, or the failure reason (→ phase "failed").
 fn run_action(state: AppState, action: &str) -> Result<String, String> {
+    // build-embeddings must fail fast on an unconfigured [model] before the
+    // shared catalog load — the failure has to name its next action, not the
+    // corpus error.
+    if action == "build-embeddings" {
+        let cfg = state.read_config();
+        if cfg.model.base_url.trim().is_empty() || cfg.model.model.is_empty() {
+            return Err(
+                "semantic is not configured: set [model] base_url and model in config.toml, then re-run"
+                    .to_string(),
+            );
+        }
+    }
     state.set_progress("loading", "loading catalog…");
     let catalog = state.ensure_catalog()?;
     let cfg = state.read_config();
@@ -670,6 +717,29 @@ fn run_action(state: AppState, action: &str) -> Result<String, String> {
     state.set_progress("running", action);
 
     match action {
+        "build-embeddings" => {
+            let outcome = crate::semantic::build_embeddings(
+                &data_dir,
+                &catalog,
+                &families,
+                &cfg.model,
+                |done, total| state.set_progress_counts(done, total, "embedding"),
+            )
+            .map_err(|e| format!("embeddings failed: {e}"))?;
+            let took = if outcome.duration_ms < 60_000 {
+                format!("{} ms", outcome.duration_ms)
+            } else {
+                format!("{:.1} min", outcome.duration_ms as f64 / 60_000.0)
+            };
+            Ok(format!(
+                "embeddings: {} chunks across {} pubs (dims {}, {} embedded now, {} without md, took {took}) — vectors ready for semantic search",
+                outcome.chunks,
+                outcome.pubs_chunked,
+                outcome.dims,
+                outcome.embedded_now,
+                outcome.missing_md
+            ))
+        }
         "verify" => {
             let outcome =
                 verify::verify_corpus(&corpus_root, &data_dir, &catalog, |done, total| {
@@ -1172,6 +1242,28 @@ pub(crate) mod tests {
         let value = json_of(&body);
         assert_eq!(value["accepted"], false);
         assert!(value["error"].as_str().unwrap().contains("already running"));
+    }
+
+    #[test]
+    fn build_embeddings_unconfigured_fails_with_next_action() {
+        let state = AppState::new(
+            config::Config::default(),
+            PathBuf::from("/tmp/vtrex-semantic-unconfigured"),
+            "127.0.0.1:9".to_string(),
+        );
+        let (base, _rt) = spawn_test_server(state);
+        let (status, body) = http("POST", &base, "/api/build-embeddings", None);
+        assert_eq!(status, 202, "single-flight accepts: {body}");
+        let value = wait_phase(&base, std::time::Duration::from_secs(10));
+        assert_eq!(value["action"]["phase"], "failed");
+        assert!(
+            value["action"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("not configured"),
+            "failure must name the next action: {}",
+            value["action"]["message"]
+        );
     }
 
     #[test]

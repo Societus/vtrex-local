@@ -49,7 +49,16 @@ configuration.
 
 **vtrex (`fmv_local`)** — same four tools and field names as the upstream
 T.REX ARMS vault: `search_vault`, `get_publication`, `read_publication`,
-`get_citations`.
+`get_citations`. v1.1 adds two local tools after them: `semantic_search`
+(meaning search over built vectors) and `ask_vault` (grounded answers that
+cite `[pub_id]` and list sources). Both need the operator-configured
+`[model]` endpoint and built vectors (`POST /api/build-embeddings` or TUI
+key 4); unconfigured, they return the next step instead of guessing.
+
+Prefer `search_vault` for exact keyword work, filters, and browse; prefer
+`semantic_search` when you want ranked passages to read yourself; prefer
+`ask_vault` when the user asks a question the manuals answer and you want
+a cited, grounded answer.
 
 **zimtool (`fmv_zim`)** — `zim_search`, `zim_get_article`, `zim_list`,
 `zim_about`, plus the two figure tools below.
@@ -88,9 +97,10 @@ T.REX ARMS vault: `search_vault`, `get_publication`, `read_publication`,
   versa. If a query typed from a printed page misses, try digit/letter
   variants — but never blanket-substitute `l`↔`1` in results ("platoon" has a
   legitimate `l`).
-- **Keyword search only in v1** (SQLite FTS5, porter tokenizer, millisecond
-  queries). Semantic search and cited answers are v1.1; the model-endpoint
-  config field already exists for when they land.
+- **Keyword search needs no model** (SQLite FTS5, porter tokenizer, millisecond
+  queries). v1.1 semantic search and cited answers (`semantic_search`,
+  `ask_vault`) run on the operator-configured `[model]` endpoint over built
+  vectors; ask answers cite `[pub_id]` and list sources.
 - **TOC is heading-based** (no page numbers); the `function` filter is
   best-effort, mapped onto family/group.
 - **Single-writer daemon:** verify/extract/build-index actions run one at a
