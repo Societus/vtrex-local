@@ -1,0 +1,186 @@
+<p align="center">
+  <img src=".github/banner.svg" alt="vtrex - local MCP server for the T.REX ARMS Field Manual Vault" width="100%" />
+</p>
+
+<h1 align="center">vtrex</h1>
+
+<p align="center">
+  <strong>A single-binary local server that answers field-manual questions over MCP: keyword search across 6,472 public-domain US military manuals, with quoted text, edition status, and links back to the Vault. No cloud calls.</strong>
+</p>
+
+<p align="center">
+  <a href="#mcp-tools"><img src="https://img.shields.io/badge/MCP-Compatible-e5a93c?style=for-the-badge&labelColor=0d1117" alt="MCP Compatible" /></a>
+  <a href="#what-this-is"><img src="https://img.shields.io/badge/Corpus-6%2C472%20manuals-7aa889?style=for-the-badge&labelColor=0d1117" alt="6,472 manuals" /></a>
+  <a href="#quick-start"><img src="https://img.shields.io/badge/macOS%20%7C%20Linux%20%7C%20Windows-8b949e?style=for-the-badge&labelColor=0d1117" alt="Platforms" /></a>
+  <a href="#limits"><img src="https://img.shields.io/badge/keyword-search%20only%20in%20v1-e5a93c?style=for-the-badge&labelColor=0d1117" alt="v1 scope" /></a>
+</p>
+
+<p align="center">
+  <a href="#what-this-is">What this is</a> •
+  <a href="#quick-start">Quick Start</a> •
+  <a href="#mcp-tools">MCP Tools</a> •
+  <a href="#client-configuration">Client Config</a> •
+  <a href="#cli-reference">CLI</a> •
+  <a href="#architecture">Architecture</a> •
+  <a href="#limits">Limits</a>
+</p>
+
+---
+
+## What this is
+
+vtrex turns a local copy of the **T.REX ARMS Field Manual Vault** (US military field manuals, doctrinal publications, and technical handbooks) into a fast, offline-first MCP server. One Rust binary. SQLite FTS5 keyword search over the extracted Markdown subset returns matches in milliseconds, each with the publication id, a Vault link, and the passage that matched. Answers quote real text: `read_publication` hands your agent up to ~12,000 characters of Markdown per call, by section heading, by phrase, or from a character offset, so citations stay verifiable.
+
+The four MCP tools and their field names are **identical to the upstream T.REX ARMS vault server**. That is not a claim but a test: the served input schemas round-trip byte-identical to a recorded upstream capture (`docs/parity/upstream-tools-rev1.json`, enforced in `src/mcp_server.rs`).
+
+Three things worth knowing up front:
+
+- The installer does the heavy lifting: it fetches the corpus for you (direct ~787 MB download of the Markdown subset, or it can save the full-collection ~108 GB torrent to your Desktop for your own client), verifies it against the published manifest, extracts, indexes, and starts the daemon.
+- Search is keyword search in v1. Semantic/ask mode is a v1.1 item; the model-endpoint config field already exists for it.
+- It binds `127.0.0.1` by default and makes no external calls. The verify gate quarantines mismatched files; it never deletes anything.
+
+## Quick Start
+
+### Install
+
+The one-liner installs the binary, then asks how you want the corpus (direct download or torrent), verifies, extracts, indexes, and leaves you with a running daemon and connection hints.
+
+<details open>
+<summary><strong>macOS &amp; Linux (bash / zsh)</strong></summary>
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/Societus/vtrex-local/main/packaging/setup.sh | bash
+```
+
+</details>
+
+<details>
+<summary><strong>Windows (PowerShell 5.1+, no admin rights)</strong></summary>
+
+```powershell
+irm https://raw.githubusercontent.com/Societus/vtrex-local/main/packaging/setup.ps1 | iex
+```
+
+</details>
+
+The scripts pull the binary from GitHub Releases for the current version. Until a release is tagged, point them at a binary you built or downloaded (`--bin FILE` / `-BinFile`, or `VTREX_BIN_URL`), or build from source (`cargo build --release`). Non-interactive flags skip the corpus question: `--corpus-direct`, `--corpus-torrent`, `--corpus-only`, `--corpus-dir DIR`, `--force-download` (PowerShell: `-CorpusDirect`, `-CorpusTorrent`, etc.). Linux `.deb` packages (headless and gui variants, with a systemd unit) ship alongside the binaries on every release.
+
+Prebuilt binaries attached to each [GitHub Release](https://github.com/Societus/vtrex-local/releases):
+
+| Platform | Architecture | Asset |
+| :--- | :--- | :--- |
+| **macOS** | Apple Silicon (`arm64`) | `vtrex-aarch64-apple-darwin` |
+| **macOS** | Intel (`x86_64`) | `vtrex-x86_64-apple-darwin` |
+| **Linux** | `x86_64`, static musl (no libc dependency) | `vtrex-x86_64-unknown-linux-musl` |
+| **Linux** | `x86_64`, `.deb` + systemd unit | `vtrex_<version>_amd64*.deb` |
+| **Windows** | `x64` | `vtrex-x86_64-pc-windows-gnu.exe` |
+
+Every release also carries a `SHA256SUMS`. Linux `aarch64` binaries are not published yet; the installers will tell you so instead of failing quietly.
+
+### Check it works
+
+```bash
+vtrex status                          # readiness, straight from the daemon
+curl -s http://127.0.0.1:8420/healthz # corpus size, tool count, version
+```
+
+### Point your agent at it
+
+The MCP endpoint is `http://127.0.0.1:8420/mcp` (stateless streamable-HTTP, no session ids). See [Client Configuration](#client-configuration) below, or the daemon's own `GET /api/connect` for current per-client snippets. The human Quickstart renders at `http://127.0.0.1:8420/docs`.
+
+## MCP tools
+
+Four tools, field-identical to the upstream vault:
+
+| Tool | What it does | Arguments |
+| :--- | :--- | :--- |
+| `search_vault` | Keyword search across titles and full text. Up to 10 publications a page, best first, each with id, Vault link, and the matching passage. | `query` (omit to browse by filters alone), `scope` (`title`/`body`), `branch` (`army`, `usmc`, `navy`, `af`, `joint`), `status` (`active`/`superseded`), `pub_type` (FM, ATP, TC, TM, JP, MCRP, ...), `category`, `function`, `year_min`, `year_max`, `page` |
+| `get_publication` | One publication's details: designation, title, edition, status, proponent, purpose, its other editions, its table of contents with page numbers, and links to its Vault page, PDF, and EPUB. | `id` (required) |
+| `read_publication` | Up to ~12,000 characters of a publication as Markdown with headings and tables: a section by heading (`find`), words in the text (`find`), or from a character offset (`start`, including a previous answer's continue offset). | `id` (required), `find`, `start` |
+| `get_citations` | The publications one publication cites (with how often, and whether the Vault holds them), and the Vault's publications that cite it. | `id` (required) |
+
+## Client Configuration
+
+<details open>
+<summary><strong>Hermes</strong></summary>
+
+```bash
+hermes config set mcp_servers.fmv_local.url http://127.0.0.1:8420/mcp
+```
+
+</details>
+
+<details>
+<summary><strong>Claude Code</strong></summary>
+
+```bash
+claude mcp add --transport http fmv_local http://127.0.0.1:8420/mcp
+```
+
+</details>
+
+<details>
+<summary><strong>Claude Desktop, ChatGPT, Cursor, and anything else MCP-capable</strong></summary>
+
+The URL is the whole configuration. Use it wherever your build accepts a streamable-HTTP server. Builds that only speak stdio need a bridge process (e.g. `mcp-remote`); the server is stateless, so a bridge needs no session handling. `GET /api/connect` on the daemon serves the current per-client snippets, and [`AI_APPS.md`](AI_APPS.md) carries the full guide, including the figure-delivery rules for AI apps.
+
+</details>
+
+<details>
+<summary><strong>Direct HTTP (scripts, tests, other runtimes)</strong></summary>
+
+The control API is plain HTTP on the same port: `GET /healthz`, `GET /api/status` (progress: `action.phase`/`done`/`total`/`message`), `POST /api/verify`, `POST /api/extract`, `POST /api/build-index` (202, or 409 while one action runs), `GET/PUT /api/config` (secrets masked), `GET /api/connect`, `GET /docs`.
+
+</details>
+
+## CLI reference
+
+```text
+vtrex serve           start the daemon: MCP + control API + /docs
+                      (default 127.0.0.1:8420; config.toml [mcp])
+vtrex tui             terminal management surface: browse, run the
+                      verify/extract/build-index actions with live
+                      progress, edit config
+vtrex gui             egui window (cargo build --release --features gui)
+vtrex status          readiness, read straight from GET /api/status
+vtrex config get/set  settings round-trip; secrets never echoed
+
+vtrex verify | extract | build-index | install-service
+                      placeholders for now ("not implemented"); those
+                      actions run through the daemon (TUI or the control
+                      API above)
+```
+
+## Architecture
+
+<p align="center">
+  <img src=".github/architecture.svg" alt="vtrex architecture: corpus, daemon, surfaces" width="100%" />
+</p>
+
+1. **Corpus**: the Vault's Markdown subset: family zips under `MD/`, the `index.csv` catalog, the `SHA256SUMS` manifest, and the citation-map. The installer downloads it (direct zip or torrent subset) and verifies it against the manifest before anything is indexed.
+2. **Daemon**: one binary: catalog load, sha256 verify gate (mismatched files are quarantined, never deleted), extraction to `md/`, SQLite FTS5 index build. Config and state live in `~/.local/share/fmv`; `config.toml` is the only precious file.
+3. **Surfaces**: MCP over stateless streamable-HTTP (`/mcp`), the control API (`/api/*`), the Quickstart docs (`/docs`), the TUI, the feature-gated GUI, and `vtrex status`/`config` on the CLI.
+
+## Data and privacy
+
+Everything is local: corpus, index, and config live under `~/.local/share/fmv` on your machine. The server binds `127.0.0.1` by default, makes no external calls, and collects nothing. Keyword search needs no model; a `[model]` endpoint field exists in the config for the planned semantic mode, and API keys set there are masked in every config read (`GET /api/config` shows a `<redacted>` sentinel that a whole-object `PUT` preserves).
+
+## Limits
+
+Honest list, because the gaps are part of the design:
+
+- **Keyword search only in v1** (SQLite FTS5, porter tokenizer). Semantic search and cited-answer mode are v1.1.
+- **The Markdown corpus omits figures**; captions remain and the PDF links stay reachable. Figures are served by the companion ZIM tooling (`fmv_zim`, a separate project on Kiwix-format archives). See `AI_APPS.md` for how an agent delivers and annotates figures.
+- **Glyph artifacts** in the source text (a `1` sometimes renders as `l` and vice versa). Query-side numeric expansion is a v1.1 item; results are never blanket-substituted ("platoon" has a legitimate `l`).
+- **Linux `aarch64` binaries are not published** yet (x86_64 only).
+- **macOS binaries are unsigned**: Gatekeeper will ask on first launch.
+- **No Windows service installer yet**: run `vtrex serve` from your own session. A daemon started from a remote/SSH session ends with that session.
+- **TOC is heading-based**, and the parity report records the divergences from upstream metadata (`docs/parity/divergence-report-2026-12-13.md`). The MD-quality audit is an n=1 sample; an extended cross-family spot check is v1.1.
+
+## Corpus credit
+
+Publications: T.REX ARMS Field Manual Vault (public-domain US military manuals, doctrine, and technical handbooks), retrieved from `files.trex-arms.com`. vtrex is an independent local tool; it is not affiliated with T.REX ARMS.
+
+## License
+
+No license has been chosen for this repository yet. Until a `LICENSE` file is added, GitHub's default applies (all rights reserved).
