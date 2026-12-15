@@ -208,11 +208,13 @@ fn is_secret_key(key: &str) -> bool {
 }
 
 /// The mask shown for a secret: set-ness only, never the value.
-fn mask_secret(value: &str) -> &'static str {
-    if value.is_empty() {
-        "<unset>"
-    } else {
+/// Callers pass the emptiness bit, not the string — a credential
+/// value cannot cross this boundary into any printed output.
+fn mask_secret(is_set: bool) -> &'static str {
+    if is_set {
         "<set>"
+    } else {
+        "<unset>"
     }
 }
 
@@ -240,10 +242,10 @@ fn key_value(cfg: &config::Config, key: &str) -> Option<String> {
         "families" => Some(cfg.families.join(", ")),
         "model.base_url" => Some(cfg.model.base_url.clone()),
         "model.model" => Some(cfg.model.model.clone()),
-        "model.api_key" => Some(mask_secret(&cfg.model.api_key).to_string()),
+        "model.api_key" => Some(mask_secret(!cfg.model.api_key.is_empty()).to_string()),
         "mcp.bind" => Some(cfg.mcp.bind.clone()),
         "mcp.port" => Some(cfg.mcp.port.to_string()),
-        "mcp.auth_token" => Some(mask_secret(&cfg.mcp.auth_token).to_string()),
+        "mcp.auth_token" => Some(mask_secret(!cfg.mcp.auth_token.is_empty()).to_string()),
         _ => None,
     }
 }
@@ -366,7 +368,7 @@ fn config_set(path: &Path, key: &str, value: &str) -> Result<String, ConfigCliEr
     }
     config::save_to(&cfg, path)?;
     let shown = if is_secret_key(key) {
-        mask_secret(value)
+        mask_secret(!value.is_empty())
     } else {
         value
     };
