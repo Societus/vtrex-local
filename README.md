@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/banner.svg" alt="vtrex - local MCP server for the T.REX ARMS Field Manual Vault" width="100%" />
+  <img src="assets/banner.jpg" alt="vtrex - local MCP server for the T.REX ARMS Field Manual Vault" width="100%" />
 </p>
 
 <h1 align="center">vtrex</h1>
@@ -154,7 +154,7 @@ vtrex verify | extract | build-index | install-service
 ## Architecture
 
 <p align="center">
-  <img src="assets/architecture.svg" alt="vtrex architecture: corpus, daemon, surfaces" width="100%" />
+  <img src="assets/architecture.jpg" alt="vtrex architecture: corpus, daemon, surfaces" width="100%" />
 </p>
 
 1. **Corpus**: the Vault's Markdown subset: family zips under `MD/`, the `index.csv` catalog, the `SHA256SUMS` manifest, and the citation-map. The installer downloads it (direct zip or torrent subset) and verifies it against the manifest before anything is indexed.
