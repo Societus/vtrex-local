@@ -39,8 +39,10 @@ mod verify;
 
 // The daemon's bind default lives in `config::McpConfig` (127.0.0.1:8420);
 // `VTREX_LISTEN_ADDR` (the C1 contract) overrides it for operators who set
-// the env var. When the tailnet-bind card lands, the rmcp `allowed_hosts`
-// allowlist must be extended in the same change.
+// the env var. The remote-bind card (2026-12-15) extended the rmcp
+// `allowed_hosts` allowlist with configured extras (step 2), enforced
+// `mcp.auth_token` (step 3), and added the fail-fast pairing gate below
+// (step 4).
 
 /// The subcommands from the spec §4 table. `serve` is the default when no
 /// subcommand is given.
@@ -197,6 +199,35 @@ fn apply_bearer_auth(app: axum::Router, token: &str) -> axum::Router {
     ))
 }
 
+/// Fail-fast pairing (remote-bind card step 4, before binding): a
+/// non-loopback bind without `mcp.auth_token` is an unauthenticated
+/// control plane on that network segment — refuse to start. The host part
+/// of the resolved addr must parse as an `IpAddr`; anything that does not
+/// parse is treated as NON-loopback (fail closed).
+fn pairing_gate(addr: &str, auth_token: &str) -> Result<(), String> {
+    let host = match addr.rsplit_once(':') {
+        Some((host, _port)) => host,
+        None => addr,
+    };
+    // Socket-address IP literals are bracketed ("[::1]:8420"); the host
+    // part inside the brackets is what parses.
+    let host = host
+        .strip_prefix('[')
+        .and_then(|host| host.strip_suffix(']'))
+        .unwrap_or(host);
+    let loopback = host
+        .parse::<std::net::IpAddr>()
+        .map(|ip| ip.is_loopback())
+        .unwrap_or(false);
+    if !loopback && auth_token.is_empty() {
+        return Err(format!(
+            "vtrex: refusing to serve on {addr} without mcp.auth_token — \
+             run: vtrex config set mcp.auth_token <secret>"
+        ));
+    }
+    Ok(())
+}
+
 /// `serve`: config from the data dir (C2 step 1), then the stateless
 /// streamable-HTTP MCP server + `/healthz` on the resolved bind. The C2
 /// control API mounts onto the same router in step 6. `VTREX_LISTEN_ADDR`
@@ -210,6 +241,14 @@ fn serve_command() -> ExitCode {
         }
     };
     let addr = std::env::var("VTREX_LISTEN_ADDR").unwrap_or_else(|_| config.listen_addr());
+    // Remote-bind card step 4: fail fast BEFORE anything listens — a
+    // non-loopback bind without a token is an unauthenticated control
+    // plane on that segment. One actionable line, nonzero exit, no
+    // partial listen.
+    if let Err(message) = pairing_gate(&addr, &config.mcp.auth_token) {
+        eprintln!("{message}");
+        return ExitCode::FAILURE;
+    }
     // Remote-bind card step 3: the token is cloned before `config` moves
     // into the shared state; a non-empty token wraps the router in the
     // bearer layer below.
@@ -487,5 +526,45 @@ mod tests {
         let (mcp_status, mcp_body) = http_auth("POST", &base, "/mcp", None, Some(MCP_INIT_BODY));
         assert_eq!(mcp_status, 200, "bare /mcp still answers: {mcp_body}");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // ------------------------------------------------------------------
+    // Remote-bind card step 4: fail-fast pairing gate (pure function).
+    // ------------------------------------------------------------------
+
+    #[test]
+    fn pairing_gate_allows_loopback_bind_with_empty_token() {
+        assert!(super::pairing_gate("127.0.0.1:8420", "").is_ok());
+        assert!(super::pairing_gate("[::1]:18420", "").is_ok());
+        assert!(
+            super::pairing_gate("127.0.0.1", "").is_ok(),
+            "no port: bare host"
+        );
+    }
+
+    #[test]
+    fn pairing_gate_refuses_non_loopback_bind_without_token() {
+        let error = super::pairing_gate("100.69.81.92:9420", "")
+            .expect_err("non-loopback + empty token must refuse to serve");
+        assert_eq!(
+            error,
+            "vtrex: refusing to serve on 100.69.81.92:9420 without mcp.auth_token — run: vtrex config set mcp.auth_token <secret>"
+        );
+        // 0.0.0.0 (unspecified) is not loopback — every interface.
+        assert!(super::pairing_gate("0.0.0.0:8420", "").is_err());
+    }
+
+    #[test]
+    fn pairing_gate_allows_non_loopback_bind_with_token() {
+        assert!(super::pairing_gate("100.69.81.92:9420", "fixture-token").is_ok());
+        assert!(super::pairing_gate("0.0.0.0:8420", "fixture-token").is_ok());
+    }
+
+    #[test]
+    fn pairing_gate_fails_closed_on_unparseable_host() {
+        // A hostname is not an IP literal: treated non-loopback (fail
+        // closed), per the card.
+        assert!(super::pairing_gate("daemon.tailnet.ts.net:8420", "").is_err());
+        assert!(super::pairing_gate("localhost:8420", "").is_err());
     }
 }
