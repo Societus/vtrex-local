@@ -1,4 +1,4 @@
-# setup.ps1 — vtrex per-user installer (Windows). Linux/macOS: setup.sh.
+﻿# setup.ps1 - vtrex per-user installer (Windows). Linux/macOS: setup.sh.
 #
 # Mirrors setup.sh: install the binary to %LOCALAPPDATA%\vtrex, then either
 # download the MD subset (~787 MB, manifest-verified) from the T.REX ARMS
@@ -16,7 +16,7 @@
 #   .\setup.ps1 -ForceDownload
 #
 # No admin rights required. Needs: Windows 10+ (tar.exe for extraction,
-# BITS for resumable downloads — falls back to Invoke-WebRequest).
+# BITS for resumable downloads - falls back to Invoke-WebRequest).
 param(
     [string]$BinFile,
     [switch]$CorpusDirect,
@@ -69,7 +69,7 @@ if ($BinFile) {
             Invoke-WebRequest -Uri $url -OutFile $Exe -UseBasicParsing
         }
     } catch {
-        Die "binary download failed from $url — if the v0.1.0 release is not published yet, pass -BinFile or set VTREX_BIN_URL. ($($_.Exception.Message))"
+        Die "binary download failed from $url - if the v0.1.0 release is not published yet, pass -BinFile or set VTREX_BIN_URL. ($($_.Exception.Message))"
     }
     if ((Get-Item $Exe).Length -eq 0) { Remove-Item $Exe -Force; Die "downloaded binary is empty" }
 }
@@ -132,7 +132,7 @@ vtrex itself is installed and ready - indexing happens once the corpus lands.
 
 # --- option 1 / explicit dir -----------------------------------------------------
 if ($mode -eq "dir") {
-    if (-not (Test-Path (Join-Path $CorpusDir "MD")))      { Die "-CorpusDir must contain MD\": $CorpusDir" }
+    if (-not (Test-Path (Join-Path $CorpusDir "MD")))      { Die "-CorpusDir must contain an MD subdirectory: $CorpusDir" }
     if (-not (Test-Path (Join-Path $CorpusDir "index.csv"))) { Die "-CorpusDir must contain index.csv: $CorpusDir" }
     $corpusRoot = $CorpusDir
 } else {
@@ -206,7 +206,7 @@ if (Test-Path $cfg) {
     $mcpBlock = $false
     foreach ($line in Get-Content $cfg) {
         if ($line -match '^\s*\[') { $mcpBlock = ($line -match 'mcp'); continue }
-        if ($mcpBlock -and $line -match '^\s*port\s*=\s*(\d+)') { $port = [int]$Matches[1]; break }
+        if ($mcpBlock -and $line -match '^\s*port\s*=*\s*(\d+)') { $port = [int]$Matches[1]; break }
     }
 }
 $base = "http://127.0.0.1:$port"
