@@ -13,8 +13,9 @@
 #     of being standalone.
 #   - macOS: GitHub dropped Intel runners, so x86_64-apple-darwin is
 #     cross-built from the arm64 host (the exact path proven on m2mini:
-#     MAC_X64_OK). If macos minutes ever hurt, the fleet's m2mini GitHub
-#     runner (label caw-macos) can take this job.
+#     MAC_X64_OK). The job routes to the fleet's m2mini GitHub runner
+#     (label caw-macos, declared in .github/actionlint.yaml); when that
+#     box is offline the job queues until it returns.
 #   - .deb packages are built from the musl binaries (static; build-deb.sh
 #     drops the libc6 Depends when ldd says static) — same property as the
 #     Forgejo alpine builds.
@@ -169,7 +170,7 @@ jobs:
 
   build-macos:
     name: macOS (arm64 native + x86_64 cross)
-    runs-on: macos-latest
+    runs-on: caw-macos
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4

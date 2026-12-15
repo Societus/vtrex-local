@@ -1,0 +1,6 @@
+# Custom self-hosted runner labels used in .github/workflows/ci.yml.
+# actionlint errors on labels outside its known GitHub-hosted set unless
+# they are declared here.
+self-hosted-runner:
+  labels:
+    - caw-macos
