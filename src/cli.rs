@@ -757,6 +757,7 @@ mod tests {
                 bind: "100.69.81.92".to_string(),
                 port: 9420,
                 auth_token: String::new(),
+                ..Default::default()
             },
         };
         config::save_to(&seed, &path).expect("seed");

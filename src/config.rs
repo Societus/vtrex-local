@@ -172,9 +172,13 @@ fn default_port() -> u16 {
 
 /// MCP/control-API bind + port (spec §7b/§12: loopback or tailnet; never
 /// WAN without TLS — bind choice is the operator's, the daemon stays
-/// headless-first-class). `auth_token`: bearer-token support implemented
-/// but off by default (spec §12 / rev-4 Q6); empty = no auth. Enforcement
-/// of the token lands with the later bind/auth card — C2 persists it only.
+/// headless-first-class). `auth_token`: bearer token, enforced by the
+/// daemon when non-empty (remote-bind card step 3); empty = no auth.
+/// `allowed_hosts`: extra Host-header values the MCP endpoint accepts
+/// beyond the loopback trio (remote-bind card steps 1-2). Extras APPEND
+/// only — the loopback trio of the RUSTSEC-2026-0189 fix can never be
+/// removed by config. Config-file only this card: not in CONFIG_KEYS, not
+/// in the TUI/GUI editors.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct McpConfig {
     #[serde(default = "default_bind")]
@@ -183,6 +187,8 @@ pub struct McpConfig {
     pub port: u16,
     #[serde(default)]
     pub auth_token: String,
+    #[serde(default)]
+    pub allowed_hosts: Vec<String>,
 }
 
 impl Default for McpConfig {
@@ -191,6 +197,7 @@ impl Default for McpConfig {
             bind: default_bind(),
             port: default_port(),
             auth_token: String::new(),
+            allowed_hosts: Vec::new(),
         }
     }
 }
@@ -210,6 +217,7 @@ impl fmt::Debug for McpConfig {
                     "<redacted>"
                 },
             )
+            .field("allowed_hosts", &self.allowed_hosts)
             .finish()
     }
 }
@@ -256,6 +264,15 @@ impl Config {
         }
         if self.mcp.port == 0 {
             problems.push("mcp.port must be 1-65535".to_string());
+        }
+        for host in &self.mcp.allowed_hosts {
+            if host.trim().is_empty() {
+                problems.push(
+                    "mcp.allowed_hosts entries must be non-empty \"host\" or \"host:port\" \
+                     strings (e.g. \"daemon.tailnet.ts.net:8420\")"
+                        .to_string(),
+                );
+            }
         }
         let url = self.model.base_url.trim();
         if !(url.is_empty() || url.starts_with("http://") || url.starts_with("https://")) {
@@ -421,6 +438,7 @@ mod tests {
                 bind: "100.69.81.92".to_string(),
                 port: 9420,
                 auth_token: String::new(),
+                allowed_hosts: vec!["daemon.tailnet.ts.net:8420".to_string()],
             },
         }
     }
@@ -538,6 +556,54 @@ mod tests {
         // Empty corpus_path + empty base_url are legal (unconfigured).
         let blank = Config::default();
         assert!(blank.validate().is_ok());
+    }
+
+    #[test]
+    fn allowed_hosts_defaults_to_empty() {
+        let config = Config::default();
+        assert!(
+            config.mcp.allowed_hosts.is_empty(),
+            "remote-bind card step 1: default is [] — loopback-only MCP"
+        );
+    }
+
+    #[test]
+    fn allowed_hosts_parses_from_toml() {
+        let dir = tempdir("allowed-hosts");
+        let path = dir.join("config.toml");
+        fs::write(
+            &path,
+            "[mcp]\nbind = '0.0.0.0'\nallowed_hosts = ['daemon.tailnet.ts.net:8420', 'box-2']\n",
+        )
+        .expect("write");
+        let config = load_from(&path).expect("load");
+        assert_eq!(
+            config.mcp.allowed_hosts,
+            vec![
+                "daemon.tailnet.ts.net:8420".to_string(),
+                "box-2".to_string()
+            ]
+        );
+        assert!(config.validate().is_ok());
+        cleanup(&dir);
+    }
+
+    #[test]
+    fn allowed_hosts_rejects_empty_string_entries() {
+        let dir = tempdir("allowed-hosts-empty");
+        let path = dir.join("config.toml");
+        fs::write(&path, "[mcp]\nallowed_hosts = ['', 'ok-host:8420']\n").expect("write");
+        let error = load_from(&path).expect_err("an empty-string entry is a config error");
+        let message = error.to_string();
+        assert!(
+            message.contains("mcp.allowed_hosts"),
+            "names the key: {message}"
+        );
+        assert!(
+            message.contains("host:port"),
+            "lists the valid form: {message}"
+        );
+        cleanup(&dir);
     }
 
     #[test]
