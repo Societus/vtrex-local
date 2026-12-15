@@ -52,6 +52,31 @@ function Die($msg)  { Write-Host "setup.ps1: $msg" -ForegroundColor Red; exit 1 
 function Log($msg)  { Write-Host "setup.ps1: $msg" }
 
 # --- binary -------------------------------------------------------------------
+function Get-File([string]$url, [string]$dest) {
+    # Rung 1: curl.exe (ships with Windows 10 1803+) - works in headless/SSH
+    # sessions and resumes partial files with -C -. BITS below needs an
+    # interactive user session and fails there with HRESULT 0x800704DD.
+    if (Get-Command curl.exe -ErrorAction SilentlyContinue) {
+        & curl.exe -fSL --retry 3 --retry-delay 2 -C - -o $dest $url
+        if ($LASTEXITCODE -eq 0 -and (Test-Path $dest) -and ((Get-Item $dest).Length -gt 0)) { return $true }
+        Log "curl.exe failed (exit $LASTEXITCODE) - trying the next method"
+        Remove-Item $dest -Force -ErrorAction SilentlyContinue
+    }
+    try {
+        Import-Module BitsTransfer -ErrorAction SilentlyContinue
+        if (Get-Command Start-BitsTransfer -ErrorAction SilentlyContinue) {
+            Start-BitsTransfer -Source $url -Destination $dest
+            if ((Test-Path $dest) -and ((Get-Item $dest).Length -gt 0)) { return $true }
+        }
+    } catch { Log "BITS unavailable: $($_.Exception.Message)" }
+    try {
+        Invoke-WebRequest -Uri $url -OutFile $dest -UseBasicParsing
+        if ((Test-Path $dest) -and ((Get-Item $dest).Length -gt 0)) { return $true }
+    } catch { Log "Invoke-WebRequest failed: $($_.Exception.Message)" }
+    Remove-Item $dest -Force -ErrorAction SilentlyContinue
+    return $false
+}
+
 if ($BinFile) {
     if (-not (Test-Path $BinFile)) { Die "--BinFile not found: $BinFile" }
     New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
@@ -60,16 +85,8 @@ if ($BinFile) {
     $url = if ($env:VTREX_BIN_URL) { $env:VTREX_BIN_URL } else { "$ReleaseBase/vtrex-x86_64-pc-windows-gnu.exe" }
     New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
     Log "downloading binary from $url"
-    try {
-        # BITS gives resume + progress on slow links; fallback for locked-down setups.
-        Import-Module BitsTransfer -ErrorAction SilentlyContinue
-        if (Get-Command Start-BitsTransfer -ErrorAction SilentlyContinue) {
-            Start-BitsTransfer -Source $url -Destination $Exe
-        } else {
-            Invoke-WebRequest -Uri $url -OutFile $Exe -UseBasicParsing
-        }
-    } catch {
-        Die "binary download failed from $url - if the v0.1.0 release is not published yet, pass -BinFile or set VTREX_BIN_URL. ($($_.Exception.Message))"
+    if (-not (Get-File $url $Exe)) {
+        Die "binary download failed from $url - if the v0.1.0 release is not published yet, pass -BinFile or set VTREX_BIN_URL"
     }
     if ((Get-Item $Exe).Length -eq 0) { Remove-Item $Exe -Force; Die "downloaded binary is empty" }
 }
@@ -106,8 +123,7 @@ if ($mode -eq "torrent") {
     $desk = [Environment]::GetFolderPath("Desktop")
     $dest = Join-Path $desk $TorrentName
     Log "downloading $TorrentUrl (~600 KB)"
-    try { Invoke-WebRequest -Uri $TorrentUrl -OutFile $dest -UseBasicParsing }
-    catch { Die "torrent download failed: $($_.Exception.Message)" }
+    if (-not (Get-File $TorrentUrl $dest)) { Die "torrent download failed" }
     $got = Get-Sha $dest
     if ($got -ne $TorrentSha) {
         Remove-Item $dest -Force
@@ -143,16 +159,10 @@ if ($mode -eq "dir") {
         $dlDir = Join-Path $CorpusHome "download"
         New-Item -ItemType Directory -Force -Path $dlDir | Out-Null
         $zip = Join-Path $dlDir $MdZipName
-        if (-not (Test-Path $zip) -or $ForceDownload) {
+        $zipOk = (Test-Path $zip) -and ((Get-Item $zip).Length -gt 0)
+        if (-not $zipOk -or $ForceDownload) {
             Log "downloading $MdZipUrl (~787 MB)"
-            try {
-                Import-Module BitsTransfer -ErrorAction SilentlyContinue
-                if (Get-Command Start-BitsTransfer -ErrorAction SilentlyContinue) {
-                    Start-BitsTransfer -Source $MdZipUrl -Destination $zip
-                } else {
-                    Invoke-WebRequest -Uri $MdZipUrl -OutFile $zip -UseBasicParsing
-                }
-            } catch { Die "MD zip download failed: $($_.Exception.Message)" }
+            if (-not (Get-File $MdZipUrl $zip)) { Die "MD zip download failed - re-run to retry (partial files are cleaned up on failure)" }
         } else { Log "zip already downloaded: $zip" }
         Log "extracting into $CorpusHome ..."
         # tar.exe (bsdtar, ships with Windows 10+) handles the 787 MB zip far
