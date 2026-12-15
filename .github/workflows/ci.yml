@@ -1,0 +1,225 @@
+# GitHub Actions CI/build — ported from .forgejo/workflows/ci.yml (same
+# gates and package sanity checks; the Forgejo copy keeps running on the
+# landhunter runner and is intentionally NOT removed).
+#
+# Differences forced by the platform swap:
+#   - runs-on: landhunter (fleet alpine, baked rust+musl) -> GitHub-hosted
+#     runners; the toolchain comes from dtolnay/rust-toolchain instead of
+#     the baked image.
+#   - Windows: the shipped artifact stays x86_64-pc-windows-gnu (mingw) to
+#     match the binary verified on the Win11 VM; the GH windows image's
+#     mingw is used when present, else choco-installed. The MSVC target
+#     would be a one-line swap but links against the VC++ redist instead
+#     of being standalone.
+#   - macOS: GitHub dropped Intel runners, so x86_64-apple-darwin is
+#     cross-built from the arm64 host (the exact path proven on m2mini:
+#     MAC_X64_OK). If macos minutes ever hurt, the fleet's m2mini GitHub
+#     runner (label caw-macos) can take this job.
+#   - .deb packages are built from the musl binaries (static; build-deb.sh
+#     drops the libc6 Depends when ldd says static) — same property as the
+#     Forgejo alpine builds.
+#   - NEW: publishing. Tag pushes (v*) build the full matrix and attach
+#     everything to a GitHub Release (4 portable binaries + 2 .debs +
+#     SHA256SUMS); main pushes/PRs upload workflow artifacts only.
+#
+# Trigger notes: on: push branches+tags, pull_request main.
+#
+# Injection safety: this workflow uses NO github.event.* payload inputs
+# (issue/PR titles or bodies, comments, head_ref, client_payload) in any
+# run: block. The only expressions are github.ref/github.workflow in the
+# concurrency group (GitHub's documented pattern, never passed to a shell)
+# and the tag guard in release.if. All build inputs are repository code.
+
+name: CI
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+    branches: [main]
+
+env:
+  CARGO_TERM_COLOR: always
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  gates:
+    name: fmt / clippy / test
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Format check
+        run: cargo fmt --all --check
+      - name: Clippy (all targets)
+        run: cargo clippy --all-targets -- -D warnings
+      - name: Test
+        run: cargo test --all
+
+  build-linux:
+    name: linux x86_64 (musl binary + headless/gui .deb)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-musl
+      - uses: Swatinem/rust-cache@v2
+      - name: Install musl tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y musl-tools
+          command -v musl-gcc
+      - name: Build (headless, musl static)
+        run: cargo build --release --target x86_64-unknown-linux-musl
+      - name: Stage headless binary for packaging
+        run: |
+          mkdir -p dist/stage dist/pkg-headless/usr/bin
+          cp target/x86_64-unknown-linux-musl/release/vtrex dist/stage/vtrex-x86_64-unknown-linux-musl
+          cp target/x86_64-unknown-linux-musl/release/vtrex dist/pkg-headless/usr/bin/vtrex
+      - name: Package .deb (headless variant)
+        run: bash packaging/build-deb.sh --binary dist/pkg-headless/usr/bin/vtrex --variant headless --outdir dist/deb
+      # eframe/glow resolve their system deps at runtime (dlopen), not at
+      # link time — the C9 finding on the bare alpine image holds here too.
+      - name: Build (gui feature, musl static)
+        run: cargo build --release --target x86_64-unknown-linux-musl --features gui
+      - name: Stage gui binary for packaging
+        run: |
+          mkdir -p dist/pkg-gui/usr/bin
+          cp target/x86_64-unknown-linux-musl/release/vtrex dist/pkg-gui/usr/bin/vtrex
+      - name: Package .deb (gui variant)
+        run: bash packaging/build-deb.sh --binary dist/pkg-gui/usr/bin/vtrex --variant gui --outdir dist/deb
+      - name: Package sanity checks (mirror of Forgejo CI)
+        run: |
+          set -u
+          fail=0
+          for f in dist/deb/vtrex_*.deb; do
+            echo "== $f"
+            ar t "$f" || fail=1
+            ar p "$f" control.tar.gz | tar -xzO control | grep -q '^Package: vtrex$' || {
+              echo "FATAL: bad control in $f"
+              fail=1
+            }
+          done
+          sh -n packaging/build-deb.sh || fail=1
+          sh -n packaging/install.sh || fail=1
+          awk '/BEGIN EMBEDDED UNIT/{f=1;next} /^cat <<.VTREX_UNIT_EOF/{next} /^VTREX_UNIT_EOF$/{f=0} /END EMBEDDED UNIT/{f=0} f' \
+            packaging/install.sh > /tmp/unit-embedded.txt
+          if diff -u packaging/vtrex.service /tmp/unit-embedded.txt; then
+            echo "unit drift check: OK"
+          else
+            echo "FATAL: install.sh embedded unit != packaging/vtrex.service"
+            fail=1
+          fi
+          exit "$fail"
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: vtrex-linux-x86_64
+          path: |
+            dist/stage/vtrex-x86_64-unknown-linux-musl
+            dist/deb/*.deb
+          if-no-files-found: error
+
+  build-windows:
+    name: windows x86_64 (gnu/mingw)
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-gnu
+      - uses: Swatinem/rust-cache@v2
+      - name: Ensure a mingw linker is present
+        run: |
+          if command -v x86_64-w64-mingw32-gcc >/dev/null 2>&1; then
+            echo "using preinstalled mingw: $(command -v x86_64-w64-mingw32-gcc)"
+          else
+            choco install mingw --no-progress -y
+            echo "C:\\tools\\mingw64\\bin" >> "$GITHUB_PATH"
+            export PATH="/c/tools/mingw64/bin:$PATH"
+            command -v x86_64-w64-mingw32-gcc
+          fi
+      - name: Build
+        env:
+          CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER: x86_64-w64-mingw32-gcc
+        run: cargo build --release --target x86_64-pc-windows-gnu
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: vtrex-windows-x86_64
+          path: target/x86_64-pc-windows-gnu/release/vtrex.exe
+          if-no-files-found: error
+
+  build-macos:
+    name: macOS (arm64 native + x86_64 cross)
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+      - name: Build arm64 (native)
+        run: cargo build --release
+      - name: Build x86_64 (cross from arm64 host)
+        run: cargo build --release --target x86_64-apple-darwin
+      - name: Stage + upload artifacts
+        run: |
+          mkdir -p dist/stage
+          cp target/release/vtrex dist/stage/vtrex-aarch64-apple-darwin
+          cp target/x86_64-apple-darwin/release/vtrex dist/stage/vtrex-x86_64-apple-darwin
+          ls -la dist/stage/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vtrex-macos
+          path: dist/stage/vtrex-*-apple-darwin
+          if-no-files-found: error
+
+  release:
+    name: GitHub Release (tag v*)
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [gates, build-linux, build-windows, build-macos]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist-release
+      - name: Collect assets + SHA256SUMS
+        run: |
+          mkdir -p out
+          find dist-release -type f -exec cp {} out/ \;
+          cd out
+          sha256sum vtrex-* *.deb > SHA256SUMS
+          ls -la
+      - name: Attach to GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            out/vtrex-x86_64-unknown-linux-musl
+            out/vtrex-x86_64-pc-windows-gnu.exe
+            out/vtrex-aarch64-apple-darwin
+            out/vtrex-x86_64-apple-darwin
+            out/vtrex_*.deb
+            out/SHA256SUMS
+          generate_release_notes: true
