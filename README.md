@@ -1,5 +1,5 @@
 <p align="center">
-  <img src=".github/banner.svg" alt="vtrex - local MCP server for the T.REX ARMS Field Manual Vault" width="100%" />
+  <img src="https://lh3.googleusercontent.com/aida/ALJJyrBj58ic4hyZi9LADU8ER9dB-gfTeX-c7IlsQwFmLyi5QhzKpAAFJn_rVmlwg5Ykc3shpZQhtIeMp0_fNy3_4huKnbKdEUjMFMSLD4Ra0gnmPRDCqS3hOA3QK-O3gEhNKljnGJU_EU2TNf8SxdOJEesfsEbg2T_vHz2C2GcALQuSRreDCDsrtLNAu0ab6-SMSi6p_qYxoRhaba1vRjxqK694jzyDL0IZGy2uCG6h08dTk8s617L5y17caAJ4" alt="vtrex - local MCP server for the T.REX ARMS Field Manual Vault" width="100%" />
 </p>
 
 <h1 align="center">vtrex</h1>
@@ -154,7 +154,7 @@ vtrex verify | extract | build-index | install-service
 ## Architecture
 
 <p align="center">
-  <img src=".github/architecture.svg" alt="vtrex architecture: corpus, daemon, surfaces" width="100%" />
+  <img src="https://lh3.googleusercontent.com/aida/ALJJyrD1aLa7TYRXiDd5dBz3vEhGmQTy-dR1MInzXpBGCAUglpakKIRjKeu6kMtKmzN9Rx0FFP8aHDKJgyZvGK8xVmV4fcCMJbOsyB95w0pGwsu6M2xbcz3MfX7G_1IcFvoBvxT9nk1MvEl6IdZZu1l7QcHFl6Ik_rGX9xGfFRylG7SgMWTf-Gqed6jbdofmwkAQNLeZUlaDgBiYZcR3i78q9zt2rvhZAPmX46s9RwImr_NjQqjMdfTOwMpzayoCzg" alt="vtrex architecture: corpus, daemon, surfaces" width="100%" />
 </p>
 
 1. **Corpus**: the Vault's Markdown subset: family zips under `MD/`, the `index.csv` catalog, the `SHA256SUMS` manifest, and the citation-map. The installer downloads it (direct zip or torrent subset) and verifies it against the manifest before anything is indexed.
