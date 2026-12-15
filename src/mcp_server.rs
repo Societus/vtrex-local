@@ -14,9 +14,9 @@
 //! - **Verbatim schemas** (steps 1/3): `tools/list` serves the four rev-1 §7.2
 //!   tool definitions exactly as captured in `docs/parity/upstream-tools-rev1.json`
 //!   — raw pass-through into `rmcp::model::Tool`, no schemars regeneration.
-//! - **Host allowlist**: `StreamableHttpServerConfig` defaults keep loopback
-//!   hosts only (the 1.4.0 DNS-rebinding fix). Never disable it; a later
-//!   tailnet-bind card must add tailnet hostnames explicitly.
+//! - **Host allowlist**: `StreamableHttpServerConfig` keeps the loopback
+//!   trio of the 1.4.0 DNS-rebinding fix; configured `mcp.allowed_hosts`
+//!   extras APPEND only (remote-bind card step 2). Never disable it.
 //! - Stub tool results are honest stubs (M2 lands the real implementations).
 
 use std::borrow::Cow;
@@ -231,23 +231,48 @@ impl ServerHandler for VtrexServer {
     }
 }
 
-/// The stateless server config (card C1 steps 3-4):
+/// The rmcp loopback trio — the baseline Host allowlist of the
+/// RUSTSEC-2026-0189 DNS-rebinding fix. Configured extras append after
+/// these; nothing in config can remove them.
+const LOOPBACK_HOSTS: [&str; 3] = ["localhost", "127.0.0.1", "::1"];
+
+/// The effective MCP Host allowlist: the loopback trio first, then the
+/// configured `mcp.allowed_hosts` entries appended in order, deduped
+/// (first occurrence wins — an entry equal to a loopback host or a
+/// repeated extra adds nothing). The trio can never be removed by config
+/// (extras append only — the RUSTSEC fix stays armed).
+fn effective_allowed_hosts(extra_hosts: &[String]) -> Vec<String> {
+    let mut hosts: Vec<String> = LOOPBACK_HOSTS.iter().map(|host| host.to_string()).collect();
+    for extra in extra_hosts {
+        if !hosts.contains(extra) {
+            hosts.push(extra.clone());
+        }
+    }
+    hosts
+}
+
+/// The stateless server config (card C1 steps 3-4; remote-bind card step 2):
 /// - `legacy_session_mode(false)` — no sessions are ever created, so no
 ///   `Mcp-Session-Id` is ever issued or required (versions ≥2026-07-28 are
 ///   always stateless per SEP-2567 regardless of this flag).
-/// - `allowed_hosts` stays at rmcp's default loopback-only allowlist — the
-///   RUSTSEC-2026-0189 fix. Never call `disable_allowed_hosts()`.
-fn stateless_config() -> StreamableHttpServerConfig {
-    StreamableHttpServerConfig::default().with_legacy_session_mode(false)
+/// - `allowed_hosts` is the loopback trio plus the configured extras
+///   (RUSTSEC-2026-0189 fix stays armed). Never call
+///   `disable_allowed_hosts()`.
+fn stateless_config(extra_hosts: &[String]) -> StreamableHttpServerConfig {
+    StreamableHttpServerConfig::default()
+        .with_legacy_session_mode(false)
+        .with_allowed_hosts(effective_allowed_hosts(extra_hosts))
 }
 
 /// The `/mcp` routes: stateless streamable-HTTP backed by the C3 tool
 /// implementations, sharing the daemon's `AppState` (catalog + data dir).
+/// The extra Hosts come from the state's config (`mcp.allowed_hosts`).
 pub fn routes(state: crate::control::AppState) -> axum::Router {
+    let extra_hosts = state.read_config().mcp.allowed_hosts;
     let service = StreamableHttpService::new(
         move || Ok(VtrexServer::new(state.clone())),
         Arc::new(LocalSessionManager::default()),
-        stateless_config(),
+        stateless_config(&extra_hosts),
     );
     axum::Router::new().route_service("/mcp", service)
 }
@@ -374,18 +399,70 @@ mod tests {
 
     #[test]
     fn config_is_stateless_and_keeps_the_host_allowlist() {
-        let config = stateless_config();
+        let config = stateless_config(&[]);
         assert!(
             !config.legacy_session_mode,
             "card C1 step 4: never require or issue Mcp-Session-Id"
         );
-        // RUSTSEC-2026-0189 fix must stay armed (default loopback allowlist).
+        // RUSTSEC-2026-0189 fix must stay armed (loopback allowlist).
         for host in ["localhost", "127.0.0.1", "::1"] {
             assert!(
                 config.allowed_hosts.iter().any(|h| h == host),
                 "allowed_hosts must keep loopback entry {host}"
             );
         }
+    }
+
+    #[test]
+    fn effective_allowlist_appends_extras_in_order() {
+        let extras = vec![
+            "daemon.tailnet.ts.net:8420".to_string(),
+            "box-2".to_string(),
+        ];
+        let hosts = effective_allowed_hosts(&extras);
+        // Extras come after the loopback trio, config order preserved.
+        assert_eq!(
+            hosts,
+            [
+                "localhost",
+                "127.0.0.1",
+                "::1",
+                "daemon.tailnet.ts.net:8420",
+                "box-2"
+            ]
+            .map(str::to_string)
+        );
+    }
+
+    #[test]
+    fn effective_allowlist_keeps_loopback_trio_with_extras_set() {
+        let extras = vec!["daemon.tailnet.ts.net:8420".to_string()];
+        let hosts = effective_allowed_hosts(&extras);
+        // Extras append only — the RUSTSEC fix can never be disarmed.
+        assert_eq!(
+            &hosts[..3],
+            &["localhost", "127.0.0.1", "::1"].map(str::to_string)
+        );
+    }
+
+    #[test]
+    fn effective_allowlist_empty_extras_is_exactly_the_loopback_trio() {
+        let hosts = effective_allowed_hosts(&[]);
+        assert_eq!(hosts, vec!["localhost", "127.0.0.1", "::1"]);
+    }
+
+    #[test]
+    fn effective_allowlist_dedupes_preserving_first_order() {
+        let extras = vec![
+            "localhost".to_string(),
+            "box-2".to_string(),
+            "box-2".to_string(),
+        ];
+        let hosts = effective_allowed_hosts(&extras);
+        assert_eq!(
+            hosts,
+            ["localhost", "127.0.0.1", "::1", "box-2"].map(str::to_string)
+        );
     }
 
     #[test]
