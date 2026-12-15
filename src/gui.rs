@@ -863,9 +863,9 @@ mod impl_gui {
                 ],
                 "action": {"action": "verify", "phase": "hashing", "done": 12, "total": 340, "message": "sha256 pass 1"},
                 "mcp_url": "http://127.0.0.1:8420/mcp",
-                "version": "0.1.0"
+                "version": "1.1.0"
             }))));
-            assert_eq!(model.version.as_deref(), Some("0.1.0"));
+            assert_eq!(model.version.as_deref(), Some("1.1.0"));
             assert_eq!(model.ready, Some(false));
             assert_eq!(model.next_action.as_deref(), Some("run verify"));
             assert_eq!(model.rows.len(), 1);
@@ -1041,7 +1041,7 @@ mod impl_gui {
                 ],
                 "action": {"action": null, "phase": "idle", "done": 0, "total": 0, "message": ""},
                 "mcp_url": "http://127.0.0.1:8420/mcp",
-                "version": "0.1.0"
+                "version": "1.1.0"
             }))));
             full.apply(Update::Config(Ok(json!({
                 "corpus_path": "/srv/vault",

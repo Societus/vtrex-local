@@ -464,11 +464,11 @@ mod tests {
             "action": {"action": "build-index", "phase": "done", "done": 4, "total": 4, "message": "build-index: 4 pubs indexed", "started_ms": 1, "finished_ms": 2},
             "environment": {"wayland": false, "x11": false, "headless": true, "recommended_management": "tui"},
             "mcp_url": "http://127.0.0.1:8420/mcp",
-            "version": "0.1.0"
+            "version": "1.1.0"
         });
         let rendered = render_status("127.0.0.1:8420", &value);
         // Header: dialed address + the payload's version.
-        assert!(rendered.contains("vtrex status — daemon http://127.0.0.1:8420 (vtrex 0.1.0)"));
+        assert!(rendered.contains("vtrex status — daemon http://127.0.0.1:8420 (vtrex 1.1.0)"));
         // Rows: ✓/✗ per ready, check + detail verbatim.
         assert!(rendered.contains("  ✓ corpus folder: /srv/vault (index.csv found)"));
         assert!(rendered.contains("  ✓ verified: 4/4 md files matched"));
@@ -495,7 +495,7 @@ mod tests {
             "action": {"action": null, "phase": "idle", "done": 0, "total": 0, "message": "no action run yet"},
             "environment": {"headless": true, "recommended_management": "tui"},
             "mcp_url": "http://127.0.0.1:8420/mcp",
-            "version": "0.1.0"
+            "version": "1.1.0"
         });
         let rendered = render_status("127.0.0.1:8420", &ready);
         assert!(rendered.contains("ready: true"));

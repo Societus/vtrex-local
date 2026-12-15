@@ -1315,7 +1315,7 @@ mod tests {
             "action": {"action": "build-index", "phase": "done", "done": 4, "total": 4, "message": "build-index: 4 pubs indexed", "started_ms": 1, "finished_ms": 2},
             "environment": {"headless": true, "recommended_management": "tui"},
             "mcp_url": "http://127.0.0.1:8420/mcp",
-            "version": "0.1.0"
+            "version": "1.1.0"
         })
     }
 
@@ -1329,7 +1329,7 @@ mod tests {
         let mut model = TuiModel::new("127.0.0.1:8420");
         model.apply(Update::Status(Ok(status_payload())));
 
-        assert_eq!(model.version.as_deref(), Some("0.1.0"));
+        assert_eq!(model.version.as_deref(), Some("1.1.0"));
         assert_eq!(model.ready, Some(false));
         assert_eq!(model.next_action.as_deref(), Some("build index"));
         assert_eq!(model.mcp_url.as_deref(), Some("http://127.0.0.1:8420/mcp"));
@@ -1621,7 +1621,7 @@ mod tests {
     #[test]
     fn render_dashboard_at_80x24_contains_every_section() {
         let text = render_text(&populated_model(), 80, 24);
-        assert!(text.contains("vtrex 0.1.0 — 127.0.0.1:8420"), "{text}");
+        assert!(text.contains("vtrex 1.1.0 — 127.0.0.1:8420"), "{text}");
         assert!(text.contains("READINESS"));
         for check in [
             "corpus folder",
@@ -1650,7 +1650,7 @@ mod tests {
     #[test]
     fn render_dashboard_at_40x10_keeps_the_spine_and_drops_the_extras() {
         let text = render_text(&populated_model(), 40, 10);
-        assert!(text.contains("vtrex 0.1.0"), "{text}");
+        assert!(text.contains("vtrex 1.1.0"), "{text}");
         assert!(text.contains("READINESS"), "{text}");
         assert!(text.contains("corpus folder"), "{text}");
         assert!(text.contains("q quit"), "{text}");
@@ -1692,7 +1692,7 @@ mod tests {
             "action": {"action": "verify", "phase": "running", "done": 3, "total": 12, "message": "verifying", "started_ms": 1, "finished_ms": null},
             "environment": {"headless": true, "recommended_management": "tui"},
             "mcp_url": "http://127.0.0.1:8420/mcp",
-            "version": "0.1.0"
+            "version": "1.1.0"
         }))));
         // The line itself survives the 40x10 fit (the section is not
         // dropped even when config/connect are). At width 40 the counts

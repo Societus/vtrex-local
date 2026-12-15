@@ -36,7 +36,7 @@ The four MCP tools and their field names are **identical to the upstream T.REX A
 Three things worth knowing up front:
 
 - The installer does the heavy lifting: it fetches the corpus for you (direct ~787 MB download of the Markdown subset, or it can save the full-collection ~108 GB torrent to your Desktop for your own client), verifies it against the published manifest, extracts, indexes, and starts the daemon.
-- Keyword search needs no model. v1.1 adds semantic search and grounded answers (`semantic_search`, `ask_vault`) on top of a model endpoint you configure yourself; build vectors once with `POST /api/build-embeddings` (TUI key 4). Live-verified 2026-12-15 on a 40-pub ZIM extraction: 13,799 chunks embedded in 18.3 min on a local Ollama endpoint, and every semantic query ranked the expected publication first. Full-corpus builds are resumable multi-hour runs.
+- Keyword search needs no model. v1.1 adds semantic search and grounded answers (`semantic_search`, `ask_vault`) on top of a model endpoint you configure yourself; build vectors once with `POST /api/build-embeddings` (TUI key 4). Live-verified 2026-12-15 on a 40-pub ZIM extraction: 13,799 chunks embedded in 18.3 min on a local Ollama endpoint, and every semantic query ranked the expected publication first. Ask mode is live in v1.1; the full-corpus index is a one-time resumable background build (see [Indexing cost](#indexing-cost)).
 - It binds `127.0.0.1` by default and makes no external calls unless you configure a `[model]` endpoint (semantic search and ask call it; keyword search never does). The verify gate quarantines mismatched files; it never deletes anything.
 
 ## Quick Start
@@ -87,6 +87,21 @@ curl -s http://127.0.0.1:8420/healthz # corpus size, tool count, version
 ### Point your agent at it
 
 The MCP endpoint is `http://127.0.0.1:8420/mcp` (stateless streamable-HTTP, no session ids). See [Client Configuration](#client-configuration) below, or the daemon's own `GET /api/connect` for current per-client snippets. The human Quickstart renders at `http://127.0.0.1:8420/docs`.
+
+## Indexing cost
+
+Semantic search and ask need a vector index: one pass over the corpus, which at this writing (2026-11 ZIM) is 6,471 publications, 2.1 GB of Markdown, 2,117,379 chunks. It is a one-time background build. It resumes where it stops, and after it lands, index updates embed only the new chunks. Keyword search works with no index at all, and the tools answer from whatever slice is already embedded, so you can index one family first and grow from there.
+
+Estimated full-corpus index time by hardware (llama.cpp or Ollama, ~400 tokens per chunk; your numbers will vary):
+
+| Hardware | Full-corpus index time |
+| --- | --- |
+| 2012-era laptop, 2 cores, CPU only (the prepper case: open firmware, user-replaceable parts) | ~1-3 months continuous; nightly batches spread it over a few months |
+| Quadro P2000 (2016 workstation GPU), Ollama | **~25 hours — measured** 2026-12-15 at 23.5 chunks/s |
+| Modern mid-range GPU (RTX 3060 class) | ~6-9 hours |
+| Modern high-end GPU (RTX 4090 class) | ~1-3 hours |
+
+Asking costs a fraction of indexing: about 10-20 seconds per answer from a 3B model on the measured P2000 box, tens of seconds to a minute on the old laptop's CPU, and milliseconds for keyword search on anything.
 
 ## MCP tools
 
@@ -175,11 +190,11 @@ Honest list, because the gaps are part of the design:
 
 - **Semantic search and ask need your own model endpoint** (v1.1). Keyword search (SQLite FTS5, porter tokenizer) stays the zero-setup default; `semantic_search`/`ask_vault` call only the endpoint you configure under `[model]`, over vectors built once (`POST /api/build-embeddings`, TUI key 4).
 - **The Markdown corpus omits figures**; captions remain and the PDF links stay reachable. Figures are served by the companion ZIM tooling (`fmv_zim`, a separate project on Kiwix-format archives). See `AI_APPS.md` for how an agent delivers and annotates figures.
-- **Glyph artifacts** in the source text (a `1` sometimes renders as `l` and vice versa). Query-side numeric expansion is a v1.1 item; results are never blanket-substituted ("platoon" has a legitimate `l`).
+- **Glyph artifacts** in the source text (a `1` sometimes renders as `l` and vice versa). Query-side numeric expansion is on the list; results are never blanket-substituted ("platoon" has a legitimate `l`).
 - **Linux `aarch64` binaries are not published** yet (x86_64 only).
 - **macOS binaries are unsigned**: Gatekeeper will ask on first launch.
 - **No Windows service installer yet**: run `vtrex serve` from your own session. A daemon started from a remote/SSH session ends with that session.
-- **TOC is heading-based**, and the parity report records the divergences from upstream metadata (`docs/parity/divergence-report-2026-12-13.md`). The MD-quality audit is an n=1 sample; an extended cross-family spot check is v1.1.
+- **TOC is heading-based**, and the parity report records the divergences from upstream metadata (`docs/parity/divergence-report-2026-12-13.md`). The MD-quality audit is an n=1 sample; an extended cross-family spot check remains on the list.
 
 ## Corpus credit
 

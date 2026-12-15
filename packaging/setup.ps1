@@ -37,7 +37,7 @@ $TorrentUrl  = "$Vault/FieldManualVault_$VaultVersion.torrent"
 $TorrentName = "FieldManualVault_$VaultVersion.torrent"
 # SHA-256 of the torrent as published on the download-all page (2026-12-15).
 $TorrentSha  = "e3bd94f1e1d2f0ba40007718fdb52a863379f8333f74a2007c7caaf381204bb9"
-$ReleaseBase = "https://github.com/Societus/vtrex-local/releases/download/v0.1.0"
+$ReleaseBase = "https://github.com/Societus/vtrex-local/releases/download/v1.1.0"
 
 $InstallDir = Join-Path $env:LOCALAPPDATA "vtrex"
 $Exe        = Join-Path $InstallDir "vtrex.exe"
@@ -86,7 +86,7 @@ if ($BinFile) {
     New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
     Log "downloading binary from $url"
     if (-not (Get-File $url $Exe)) {
-        Die "binary download failed from $url - if the v0.1.0 release is not published yet, pass -BinFile or set VTREX_BIN_URL"
+        Die "binary download failed from $url - if the v1.1.0 release is not published yet, pass -BinFile or set VTREX_BIN_URL"
     }
     if ((Get-Item $Exe).Length -eq 0) { Remove-Item $Exe -Force; Die "downloaded binary is empty" }
 }

@@ -6,7 +6,7 @@
 #                         (with an artifact source, e.g.
 #                          curl -fsSL https://<host>/install.sh \
 #                            | VTREX_DEB_URL=https://<host>/vtrex.deb sh)
-#   2. local file:        sh install.sh --deb /path/vtrex_0.1.0_amd64.deb
+#   2. local file:        sh install.sh --deb /path/vtrex_1.1.0_amd64.deb
 #                         sh install.sh --bin /path/to/vtrex
 #   3. env download:      VTREX_DEB_URL=https://<host>/vtrex.deb sh install.sh
 #
