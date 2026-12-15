@@ -18,6 +18,8 @@
 
 use std::process::ExitCode;
 
+use axum::response::IntoResponse;
+
 mod catalog;
 mod cli;
 mod config;
@@ -136,6 +138,65 @@ fn main() -> ExitCode {
     }
 }
 
+/// Constant-time string equality (remote-bind card step 3): XOR-fold over
+/// the byte pairs — the comparison time depends only on the shared length
+/// (a length mismatch short-circuits, the standard accepted disclosure),
+/// never on where a content difference sits. Hand-rolled on purpose: no
+/// new crate dependency for one fold.
+fn constant_time_eq(a: &str, b: &str) -> bool {
+    let (a, b) = (a.as_bytes(), b.as_bytes());
+    if a.len() != b.len() {
+        return false;
+    }
+    a.iter()
+        .zip(b.iter())
+        .fold(0u8, |diff, (x, y)| diff | (x ^ y))
+        == 0
+}
+
+/// The Authorization header form the daemon requires: exactly
+/// `Bearer <token>` (exact scheme spelling, single space), compared
+/// constant-time.
+fn bearer_matches(header_value: &str, token: &str) -> bool {
+    match header_value.strip_prefix("Bearer ") {
+        Some(candidate) => constant_time_eq(candidate, token),
+        None => false,
+    }
+}
+
+/// The bearer-auth layer (remote-bind card step 3): when `mcp.auth_token`
+/// is non-empty, `/mcp` and `/api/*` require `Authorization: Bearer
+/// <token>` — a missing or wrong header gets `401 unauthorized`.
+/// `/healthz` (and the information-light `/docs` page) always pass. The
+/// layer only ever wraps the router when a token is set, so an empty
+/// token is byte-identical to today's behavior; authorized requests pass
+/// through untouched (the parity fixture is byte-frozen).
+fn apply_bearer_auth(app: axum::Router, token: &str) -> axum::Router {
+    let token = token.to_string();
+    app.layer(axum::middleware::from_fn(
+        move |req: axum::extract::Request, next: axum::middleware::Next| {
+            let token = token.clone();
+            async move {
+                let path = req.uri().path();
+                let protected = path == "/mcp" || path.starts_with("/api/");
+                if !protected {
+                    return next.run(req).await;
+                }
+                let authorized = req
+                    .headers()
+                    .get(axum::http::header::AUTHORIZATION)
+                    .and_then(|value| value.to_str().ok())
+                    .is_some_and(|value| bearer_matches(value, &token));
+                if authorized {
+                    next.run(req).await
+                } else {
+                    (axum::http::StatusCode::UNAUTHORIZED, "unauthorized").into_response()
+                }
+            }
+        },
+    ))
+}
+
 /// `serve`: config from the data dir (C2 step 1), then the stateless
 /// streamable-HTTP MCP server + `/healthz` on the resolved bind. The C2
 /// control API mounts onto the same router in step 6. `VTREX_LISTEN_ADDR`
@@ -149,6 +210,10 @@ fn serve_command() -> ExitCode {
         }
     };
     let addr = std::env::var("VTREX_LISTEN_ADDR").unwrap_or_else(|_| config.listen_addr());
+    // Remote-bind card step 3: the token is cloned before `config` moves
+    // into the shared state; a non-empty token wraps the router in the
+    // bearer layer below.
+    let auth_token = config.mcp.auth_token.clone();
     let data_dir = match config::data_dir() {
         Ok(dir) => dir,
         Err(error) => {
@@ -184,7 +249,15 @@ fn serve_command() -> ExitCode {
         // C7 (spec §3/§8): the docs URL printed at startup so every
         // surface's "open docs" action has one obvious origin.
         println!("vtrex: docs at http://{addr}/docs");
-        match axum::serve(listener, control::app(state)).await {
+        // Remote-bind card step 3: `Authorization: Bearer <token>` on /mcp
+        // and /api/* when mcp.auth_token is set; /healthz stays open. An
+        // empty token means no layer — behavior identical to before.
+        let app = if auth_token.is_empty() {
+            control::app(state)
+        } else {
+            apply_bearer_auth(control::app(state), &auth_token)
+        };
+        match axum::serve(listener, app).await {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => {
                 eprintln!("vtrex: serve failed: {error}");
@@ -235,5 +308,184 @@ mod tests {
         assert_eq!(resolve(&args), Ok(Command::BuildIndex));
         let args = vec!["nope".to_string()];
         assert!(resolve(&args).is_err());
+    }
+
+    // ------------------------------------------------------------------
+    // Remote-bind card step 3: bearer auth over the live HTTP surface.
+    // Same hand-rolled-client pattern as control::tests — no HTTP client
+    // crate; fixture strings only (never a real secret).
+    // ------------------------------------------------------------------
+
+    const FIXTURE_TOKEN: &str = "fixture-bearer-token";
+
+    const MCP_INIT_BODY: &str = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2026-07-28","capabilities":{},"clientInfo":{"name":"vtrex-bind-gate","version":"0.0.0"}}}"#;
+
+    #[test]
+    fn constant_time_eq_behavior() {
+        assert!(super::constant_time_eq("same", "same"));
+        assert!(!super::constant_time_eq("same", "sane"));
+        assert!(!super::constant_time_eq("short", "shorter"));
+        assert!(!super::constant_time_eq("", "x"));
+        assert!(super::constant_time_eq("", ""));
+    }
+
+    #[test]
+    fn bearer_matches_requires_the_exact_bearer_form() {
+        assert!(super::bearer_matches("Bearer tok", "tok"));
+        assert!(
+            !super::bearer_matches("bearer tok", "tok"),
+            "exact scheme spelling required"
+        );
+        assert!(!super::bearer_matches("Bearer  tok", "tok"), "single space");
+        assert!(!super::bearer_matches("Bearer tok extra", "tok"));
+        assert!(!super::bearer_matches("tok", "tok"), "scheme required");
+        assert!(!super::bearer_matches("Bearer", "tok"));
+        assert!(!super::bearer_matches("", "tok"));
+    }
+
+    /// Hand-rolled HTTP/1.1 client with an optional Authorization bearer
+    /// header + JSON body. Returns (status, body).
+    fn http_auth(
+        method: &str,
+        base: &str,
+        path: &str,
+        bearer_token: Option<&str>,
+        body: Option<&str>,
+    ) -> (u16, String) {
+        use std::io::{Read, Write};
+        let addr = base.strip_prefix("http://").expect("http base");
+        let mut stream = std::net::TcpStream::connect(addr).expect("connect");
+        let mut request =
+            format!("{method} {path} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n");
+        request.push_str("Accept: application/json, text/event-stream\r\n");
+        if let Some(token) = bearer_token {
+            request.push_str(&format!("Authorization: Bearer {token}\r\n"));
+        }
+        if let Some(body) = body {
+            request.push_str(&format!(
+                "Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            ));
+        } else {
+            request.push_str("\r\n");
+        }
+        stream.write_all(request.as_bytes()).expect("write request");
+        let mut response = Vec::new();
+        stream.read_to_end(&mut response).expect("read response");
+        let text = String::from_utf8_lossy(&response).into_owned();
+        let (head, body) = text.split_once("\r\n\r\n").unwrap_or((text.as_str(), ""));
+        let status = head
+            .lines()
+            .next()
+            .and_then(|line| line.split_whitespace().nth(1))
+            .and_then(|code| code.parse().ok())
+            .unwrap_or(0);
+        (status, body.to_string())
+    }
+
+    /// The full app (plus the bearer layer when a token is set) on an
+    /// ephemeral loopback port. Returns (base_url, runtime, data_dir) —
+    /// keep the runtime alive, clean the dir at test end.
+    fn spawn_authed_server(
+        auth_token: &str,
+    ) -> (String, tokio::runtime::Runtime, std::path::PathBuf) {
+        let data_dir = std::env::temp_dir().join(format!(
+            "vtrex-bind-step3-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::remove_dir_all(&data_dir);
+        std::fs::create_dir_all(&data_dir).expect("data dir");
+        let config = config::Config {
+            mcp: config::McpConfig {
+                auth_token: auth_token.to_string(),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let state = control::AppState::new(config, data_dir.clone(), "127.0.0.1:9".to_string());
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .expect("runtime");
+        let app = if auth_token.is_empty() {
+            control::app(state)
+        } else {
+            apply_bearer_auth(control::app(state), auth_token)
+        };
+        let base = rt.block_on(async move {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+                .await
+                .expect("bind");
+            let port = listener.local_addr().expect("addr").port();
+            tokio::spawn(async move {
+                axum::serve(listener, app).await.ok();
+            });
+            format!("http://127.0.0.1:{port}")
+        });
+        (base, rt, data_dir)
+    }
+
+    #[test]
+    fn bearer_gate_401_on_missing_header() {
+        let (base, _rt, dir) = spawn_authed_server(FIXTURE_TOKEN);
+        let (status, body) = http_auth("GET", &base, "/api/status", None, None);
+        assert_eq!(status, 401);
+        assert_eq!(body, "unauthorized");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn bearer_gate_401_on_wrong_token() {
+        let (base, _rt, dir) = spawn_authed_server(FIXTURE_TOKEN);
+        let (status, body) = http_auth("GET", &base, "/api/status", Some("wrong-token"), None);
+        assert_eq!(status, 401);
+        assert_eq!(body, "unauthorized");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn bearer_gate_200_with_right_token_on_api_and_mcp() {
+        let (base, _rt, dir) = spawn_authed_server(FIXTURE_TOKEN);
+        let (status, _body) = http_auth("GET", &base, "/api/status", Some(FIXTURE_TOKEN), None);
+        assert_eq!(status, 200);
+        // MCP initialize with the bearer set: the layer must not alter the
+        // response for authorized requests (parity fixture is byte-frozen).
+        let (mcp_status, mcp_body) = http_auth(
+            "POST",
+            &base,
+            "/mcp",
+            Some(FIXTURE_TOKEN),
+            Some(MCP_INIT_BODY),
+        );
+        assert_eq!(
+            mcp_status, 200,
+            "initialize with the right token: {mcp_body}"
+        );
+        assert!(
+            mcp_body.contains("vtrex-local"),
+            "initialize must reach the MCP server: {mcp_body}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn healthz_stays_open_regardless_of_token() {
+        let (base, _rt, dir) = spawn_authed_server(FIXTURE_TOKEN);
+        let (status, body) = http_auth("GET", &base, "/healthz", None, None);
+        assert_eq!(status, 200, "healthz with no header: {body}");
+        let (status, _) = http_auth("GET", &base, "/healthz", Some("wrong-token"), None);
+        assert_eq!(status, 200, "healthz with a wrong header");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn empty_token_passes_through_everywhere() {
+        let (base, _rt, dir) = spawn_authed_server("");
+        let (status, body) = http_auth("GET", &base, "/api/status", None, None);
+        assert_eq!(status, 200, "no layer when mcp.auth_token is empty: {body}");
+        let (mcp_status, mcp_body) = http_auth("POST", &base, "/mcp", None, Some(MCP_INIT_BODY));
+        assert_eq!(mcp_status, 200, "bare /mcp still answers: {mcp_body}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
