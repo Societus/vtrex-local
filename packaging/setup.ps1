@@ -37,7 +37,7 @@ $TorrentUrl  = "$Vault/FieldManualVault_$VaultVersion.torrent"
 $TorrentName = "FieldManualVault_$VaultVersion.torrent"
 # SHA-256 of the torrent as published on the download-all page (2026-12-15).
 $TorrentSha  = "e3bd94f1e1d2f0ba40007718fdb52a863379f8333f74a2007c7caaf381204bb9"
-$ReleaseBase = "https://base.societus.club/societus/vtrex-local/releases/download/v0.1.0"
+$ReleaseBase = "https://github.com/Societus/vtrex-local/releases/download/v0.1.0"
 
 $InstallDir = Join-Path $env:LOCALAPPDATA "vtrex"
 $Exe        = Join-Path $InstallDir "vtrex.exe"

@@ -209,6 +209,9 @@ jobs:
         run: |
           mkdir -p out
           find dist-release -type f -exec cp {} out/ \;
+          # The windows job uploads its exe as bare vtrex.exe; give the
+          # release asset the name the installers download.
+          [ -f out/vtrex.exe ] && mv out/vtrex.exe out/vtrex-x86_64-pc-windows-gnu.exe
           cd out
           sha256sum vtrex-* *.deb > SHA256SUMS
           ls -la
