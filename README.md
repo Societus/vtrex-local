@@ -36,7 +36,7 @@ The four MCP tools and their field names are **identical to the upstream T.REX A
 Three things worth knowing up front:
 
 - The installer does the heavy lifting: it fetches the corpus for you (direct ~787 MB download of the Markdown subset, or it can save the full-collection ~108 GB torrent to your Desktop for your own client), verifies it against the published manifest, extracts, indexes, and starts the daemon.
-- Keyword search needs no model. v1.1 adds semantic search and grounded answers (`semantic_search`, `ask_vault`) on top of a model endpoint you configure yourself; build vectors once with `POST /api/build-embeddings` (TUI key 4).
+- Keyword search needs no model. v1.1 adds semantic search and grounded answers (`semantic_search`, `ask_vault`) on top of a model endpoint you configure yourself; build vectors once with `POST /api/build-embeddings` (TUI key 4). Live-verified 2026-12-15 on a 40-pub ZIM extraction: 13,799 chunks embedded in 18.3 min on a local Ollama endpoint, and every semantic query ranked the expected publication first. Full-corpus builds are resumable multi-hour runs.
 - It binds `127.0.0.1` by default and makes no external calls unless you configure a `[model]` endpoint (semantic search and ask call it; keyword search never does). The verify gate quarantines mismatched files; it never deletes anything.
 
 ## Quick Start
