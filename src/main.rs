@@ -34,6 +34,8 @@ mod massguard;
 mod mcp_server;
 mod mcp_tools;
 mod semantic;
+#[cfg(unix)]
+mod stop;
 mod tui;
 mod verify;
 
@@ -41,8 +43,8 @@ mod verify;
 // `VTREX_LISTEN_ADDR` (the C1 contract) overrides it for operators who set
 // the env var. The remote-bind card (2026-12-15) extended the rmcp
 // `allowed_hosts` allowlist with configured extras (step 2), enforced
-// `mcp.auth_token` (step 3), and added the fail-fast pairing gate below
-// (step 4).
+// `mcp.auth_token` (step 3), added the fail-fast pairing gate below
+// (step 4), and the serve pid file + `vtrex stop` (step 5, src/stop.rs).
 
 /// The subcommands from the spec §4 table. `serve` is the default when no
 /// subcommand is given.
@@ -53,6 +55,7 @@ enum Command {
     Gui,
     Status,
     Config,
+    Stop,
     Verify,
     Extract,
     BuildIndex,
@@ -68,6 +71,7 @@ impl Command {
             "gui" => Some(Self::Gui),
             "status" => Some(Self::Status),
             "config" => Some(Self::Config),
+            "stop" => Some(Self::Stop),
             "verify" => Some(Self::Verify),
             "extract" => Some(Self::Extract),
             "build-index" => Some(Self::BuildIndex),
@@ -84,6 +88,7 @@ impl Command {
             Self::Gui => "gui",
             Self::Status => "status",
             Self::Config => "config",
+            Self::Stop => "stop",
             Self::Verify => "verify",
             Self::Extract => "extract",
             Self::BuildIndex => "build-index",
@@ -93,7 +98,7 @@ impl Command {
 }
 
 const USAGE: &str = concat!(
-    "usage: vtrex [serve|tui|gui|status|config|verify|extract|build-index|install-service]\n",
+    "usage: vtrex [serve|tui|gui|status|config|stop|verify|extract|build-index|install-service]\n",
     "  vtrex config get [key] | vtrex config set key value"
 );
 
@@ -121,6 +126,20 @@ fn main() -> ExitCode {
         // panel, config summary + edit view, action triggers with
         // progress lines, connect info).
         Ok(Command::Tui) => tui::command(&args[1..]),
+        // Remote-bind card step 5: `vtrex stop` — read the serve pid
+        // file, verify the pid is a live vtrex, SIGTERM, clean up. The
+        // flow lives in src/stop.rs (unix-only: /proc + kill(2)).
+        #[cfg(unix)]
+        Ok(Command::Stop) => stop::stop_command(&args[1..]),
+        // Same subcommand on a non-unix build: no /proc, no kill(2) —
+        // say so honestly instead of stubbing with a success exit.
+        #[cfg(not(unix))]
+        Ok(Command::Stop) => {
+            eprintln!(
+                "vtrex stop is unix-only — stop the daemon with this platform's service manager"
+            );
+            ExitCode::FAILURE
+        }
         // C6 (M3): the egui/eframe GUI surface, behind the default-off
         // `gui` feature (spec §4). Without the feature the subcommand
         // prints "built without gui feature" + exits nonzero; with it,
@@ -260,6 +279,10 @@ fn serve_command() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    // Remote-bind card step 5: the pid file path needs the data dir after
+    // `AppState::new` consumes its clone (unix-only, like `vtrex stop`).
+    #[cfg(unix)]
+    let pid_path = stop::pid_file_path(&data_dir);
     let state = control::AppState::new(config, data_dir, addr.clone());
     // Spec §11: the catalog loads into RAM at startup. A failed load is a
     // loud warning, not a serve failure — /api/status reports the truth.
@@ -288,6 +311,17 @@ fn serve_command() -> ExitCode {
         // C7 (spec §3/§8): the docs URL printed at startup so every
         // surface's "open docs" action has one obvious origin.
         println!("vtrex: docs at http://{addr}/docs");
+        // Remote-bind card step 5: the pid file lands AFTER a successful
+        // bind (never for a failed one) and carries this process's pid.
+        // A write failure is a loud warning, not a serve failure — the
+        // daemon works, `vtrex stop` will report the missing file.
+        #[cfg(unix)]
+        if let Err(error) = stop::write_pid_file(&pid_path, std::process::id()) {
+            eprintln!(
+                "vtrex: could not write pid file {}: {error} — `vtrex stop` will not work",
+                pid_path.display()
+            );
+        }
         // Remote-bind card step 3: `Authorization: Bearer <token>` on /mcp
         // and /api/* when mcp.auth_token is set; /healthz stays open. An
         // empty token means no layer — behavior identical to before.
@@ -318,6 +352,7 @@ mod tests {
             ("gui", Command::Gui),
             ("status", Command::Status),
             ("config", Command::Config),
+            ("stop", Command::Stop),
             ("verify", Command::Verify),
             ("extract", Command::Extract),
             ("build-index", Command::BuildIndex),
