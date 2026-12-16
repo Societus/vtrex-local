@@ -1356,7 +1356,7 @@ Tail section.
             "k=3 caps the hit count: {text}"
         );
         assert!(text.contains("score"), "{text}");
-        assert!(text.contains("trex-arms.com/field-manual-vault/"), "{text}");
+        assert!(!text.contains("trex-arms.com"), "{text}");
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -1651,9 +1651,11 @@ Tail section.
         );
         assert!(text.contains("Sources:"), "{text}");
         assert!(
-            text.contains("- FM pub_a1: Fixture pub_a1 title (id: pub_a1) https://www.trex-arms.com/field-manual-vault/pub-a1"),
+            text.contains("- FM pub_a1: Fixture pub_a1 title (id: pub_a1)"),
             "{text}"
         );
+        // No public vault URLs in the sources: the id is the locator.
+        assert!(!text.contains("https://"), "{text}");
         // Only the cited publication makes it into the sources list.
         assert!(!text.contains("pub_a2"), "{text}");
         // The captured request carries the protocol + every supplied passage.

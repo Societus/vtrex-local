@@ -1395,7 +1395,7 @@ pub(crate) fn semantic_search(
             Some(pub_) => {
                 pubs.insert(hit.pub_id.clone());
                 out.push_str(&format!(
-                    "\n## {} {}\nid: {} · score {:.3} · section: {}\n{}\n{}\n",
+                    "\n## {} {}\nid: {} · score {:.3} · section: {}\n{}\n",
                     pub_.designation,
                     pub_.title,
                     hit.pub_id,
@@ -1406,15 +1406,13 @@ pub(crate) fn semantic_search(
                         &hit.heading
                     },
                     hit.snippet,
-                    vault_url(&hit.pub_id),
                 ));
             }
             None => {
                 out.push_str(&format!(
-                    "\nid: {} · score {:.3} (stale: publication left the catalog — rebuild embeddings)\n{}\n",
+                    "\nid: {} · score {:.3} (stale: publication left the catalog — rebuild embeddings)\n",
                     hit.pub_id,
                     hit.score,
-                    vault_url(&hit.pub_id)
                 ));
             }
         }
@@ -1626,15 +1624,11 @@ matches, or rephrase the question"
     for id in &sources {
         match catalog.get(id) {
             Some(pub_) => out.push_str(&format!(
-                "- {}: {} (id: {}) {}\n",
-                pub_.designation,
-                pub_.title,
-                id,
-                vault_url(id)
+                "- {}: {} (id: {})\n",
+                pub_.designation, pub_.title, id,
             )),
             None => out.push_str(&format!(
-                "- {id} (stale: publication left the catalog — rebuild embeddings) {}\n",
-                vault_url(id)
+                "- {id} (stale: publication left the catalog — rebuild embeddings)\n",
             )),
         }
     }

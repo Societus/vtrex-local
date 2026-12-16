@@ -57,6 +57,9 @@ Local mirror notes (vtrex-local): this server is a local, Markdown-only mirror \
 of the public T.REX ARMS Field Manual Vault.
 - The PDF/ and EPUB/ folders are not stored locally. Links to PDF and EPUB \
 files point at the public T.REX files on files.trex-arms.com and stay reachable.
+- Answers must come from the indexed text and cite the publication id. Any \
+trex-arms.com URLs in tool results are informational and need internet; offline, \
+the id is the locator for the local copy.
 - Figures and diagrams are omitted from the Markdown; their captions are kept. \
 For a figure, point the reader to the PDF.
 - The source text layers contain glyph artifacts (most notably the digit 1 \
@@ -346,6 +349,8 @@ mod tests {
         assert!(text.contains("lowercase l"));
         // PDF/EPUB links point at public T.REX files.
         assert!(text.contains("files.trex-arms.com"));
+        // Clients cite ids; URLs are informational (the offline locator).
+        assert!(text.contains("the id is the locator"));
         // Parity-matrix divergences (rev-1 §7.3): heading-based TOC without
         // page numbers, page counts omitted, function filter best-effort.
         assert!(text.contains("page numbers"));
