@@ -1,6 +1,6 @@
-# Additive tools (v1.1) — divergence class, not a failure
+# Additive tools (v1.2) — divergence class, not a failure
 
-The v1.1 semantic mode adds two local-only tools after the four frozen
+The v1.2 semantic mode adds two local-only tools after the four frozen
 upstream entries: `semantic_search` and `ask_vault`.
 
 - `upstream-tools-rev1.json` is unchanged. The four upstream tools are

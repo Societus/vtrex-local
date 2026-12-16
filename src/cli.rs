@@ -460,24 +460,24 @@ mod tests {
                 {"check": "verified", "ready": true, "detail": "4/4 md files matched", "next_action": null},
                 {"check": "extracted", "ready": true, "detail": "MD tree at /data/md", "next_action": null},
                 {"check": "keyword index", "ready": false, "detail": "not built", "next_action": "build index"},
-                {"check": "semantic (v1.1)", "ready": false, "detail": "planned for v1.1 — no model endpoint configured", "next_action": null},
+                {"check": "semantic (v1.2)", "ready": false, "detail": "planned for v1.2 — no model endpoint configured", "next_action": null},
                 {"check": "mcp server", "ready": true, "detail": "listening at http://127.0.0.1:8420/mcp", "next_action": null}
             ],
             "action": {"action": "build-index", "phase": "done", "done": 4, "total": 4, "message": "build-index: 4 pubs indexed", "started_ms": 1, "finished_ms": 2},
             "environment": {"wayland": false, "x11": false, "headless": true, "recommended_management": "tui"},
             "mcp_url": "http://127.0.0.1:8420/mcp",
-            "version": "1.1.0"
+            "version": "1.2.0"
         });
         let rendered = render_status("127.0.0.1:8420", &value);
         // Header: dialed address + the payload's version.
-        assert!(rendered.contains("vtrex status — daemon http://127.0.0.1:8420 (vtrex 1.1.0)"));
+        assert!(rendered.contains("vtrex status — daemon http://127.0.0.1:8420 (vtrex 1.2.0)"));
         // Rows: ✓/✗ per ready, check + detail verbatim.
         assert!(rendered.contains("  ✓ corpus folder: /srv/vault (index.csv found)"));
         assert!(rendered.contains("  ✓ verified: 4/4 md files matched"));
         assert!(rendered.contains("  ✓ extracted: MD tree at /data/md"));
         assert!(rendered.contains("  ✗ keyword index: not built"));
         assert!(rendered
-            .contains("  ✗ semantic (v1.1): planned for v1.1 — no model endpoint configured"));
+            .contains("  ✗ semantic (v1.2): planned for v1.2 — no model endpoint configured"));
         assert!(rendered.contains("  ✓ mcp server: listening at http://127.0.0.1:8420/mcp"));
         // Per-row next actions: only the rows that carry one get a line.
         assert_eq!(rendered.matches("    next: build index").count(), 1);
@@ -497,7 +497,7 @@ mod tests {
             "action": {"action": null, "phase": "idle", "done": 0, "total": 0, "message": "no action run yet"},
             "environment": {"headless": true, "recommended_management": "tui"},
             "mcp_url": "http://127.0.0.1:8420/mcp",
-            "version": "1.1.0"
+            "version": "1.2.0"
         });
         let rendered = render_status("127.0.0.1:8420", &ready);
         assert!(rendered.contains("ready: true"));

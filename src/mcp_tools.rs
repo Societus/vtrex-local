@@ -107,7 +107,7 @@
 //!   l): a DOCUMENTED limitation only. Search never applies blanket l<->1
 //!   substitution — "platoon" has a legitimate l (spec §11, audit finding).
 //!   See docs/glyph-artifacts.md (step 2). Numeric-only query variant
-//!   expansion is a v1.1 candidate, not built here.
+//!   expansion is a v1.2 candidate, not built here.
 //! - Publications without Markdown would be read as PDF-extracted text
 //!   upstream; the local mirror has no PDF text layer (spec §2 non-goal:
 //!   no conversion/OCR) — the tool says so plainly.
@@ -1351,7 +1351,7 @@ fn vault_url(id: &str) -> String {
 }
 
 // ---------------------------------------------------------------------------
-// semantic_search (v1.1 — additive; the four upstream tools stay frozen)
+// semantic_search (v1.2 — additive; the four upstream tools stay frozen)
 // ---------------------------------------------------------------------------
 
 const SEMANTIC_K_DEFAULT: i64 = 10;
@@ -1428,7 +1428,7 @@ pub(crate) fn semantic_search(
 }
 
 // ---------------------------------------------------------------------------
-// ask_vault (v1.1 — additive; the four upstream tools stay frozen)
+// ask_vault (v1.2 — additive; the four upstream tools stay frozen)
 // ---------------------------------------------------------------------------
 
 const ASK_K_DEFAULT: i64 = 6;

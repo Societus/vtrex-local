@@ -1309,13 +1309,13 @@ mod tests {
                 {"check": "verified", "ready": true, "detail": "4/4 md files matched", "next_action": null},
                 {"check": "extracted", "ready": true, "detail": "MD tree at /data/md", "next_action": null},
                 {"check": "keyword index", "ready": false, "detail": "not built", "next_action": "build index"},
-                {"check": "semantic (v1.1)", "ready": false, "detail": "planned for v1.1", "next_action": null},
+                {"check": "semantic (v1.2)", "ready": false, "detail": "planned for v1.2", "next_action": null},
                 {"check": "mcp server", "ready": true, "detail": "listening at http://127.0.0.1:8420/mcp", "next_action": null}
             ],
             "action": {"action": "build-index", "phase": "done", "done": 4, "total": 4, "message": "build-index: 4 pubs indexed", "started_ms": 1, "finished_ms": 2},
             "environment": {"headless": true, "recommended_management": "tui"},
             "mcp_url": "http://127.0.0.1:8420/mcp",
-            "version": "1.1.0"
+            "version": "1.2.0"
         })
     }
 
@@ -1329,7 +1329,7 @@ mod tests {
         let mut model = TuiModel::new("127.0.0.1:8420");
         model.apply(Update::Status(Ok(status_payload())));
 
-        assert_eq!(model.version.as_deref(), Some("1.1.0"));
+        assert_eq!(model.version.as_deref(), Some("1.2.0"));
         assert_eq!(model.ready, Some(false));
         assert_eq!(model.next_action.as_deref(), Some("build index"));
         assert_eq!(model.mcp_url.as_deref(), Some("http://127.0.0.1:8420/mcp"));
@@ -1345,7 +1345,7 @@ mod tests {
             ("verified", true, "4/4 md files matched", None),
             ("extracted", true, "MD tree at /data/md", None),
             ("keyword index", false, "not built", Some("build index")),
-            ("semantic (v1.1)", false, "planned for v1.1", None),
+            ("semantic (v1.2)", false, "planned for v1.2", None),
             (
                 "mcp server",
                 true,
@@ -1621,14 +1621,14 @@ mod tests {
     #[test]
     fn render_dashboard_at_80x24_contains_every_section() {
         let text = render_text(&populated_model(), 80, 24);
-        assert!(text.contains("vtrex 1.1.0 — 127.0.0.1:8420"), "{text}");
+        assert!(text.contains("vtrex 1.2.0 — 127.0.0.1:8420"), "{text}");
         assert!(text.contains("READINESS"));
         for check in [
             "corpus folder",
             "verified",
             "extracted",
             "keyword index",
-            "semantic (v1.1)",
+            "semantic (v1.2)",
             "mcp server",
         ] {
             assert!(text.contains(check), "row missing: {check}\n{text}");
@@ -1650,7 +1650,7 @@ mod tests {
     #[test]
     fn render_dashboard_at_40x10_keeps_the_spine_and_drops_the_extras() {
         let text = render_text(&populated_model(), 40, 10);
-        assert!(text.contains("vtrex 1.1.0"), "{text}");
+        assert!(text.contains("vtrex 1.2.0"), "{text}");
         assert!(text.contains("READINESS"), "{text}");
         assert!(text.contains("corpus folder"), "{text}");
         assert!(text.contains("q quit"), "{text}");
@@ -1692,7 +1692,7 @@ mod tests {
             "action": {"action": "verify", "phase": "running", "done": 3, "total": 12, "message": "verifying", "started_ms": 1, "finished_ms": null},
             "environment": {"headless": true, "recommended_management": "tui"},
             "mcp_url": "http://127.0.0.1:8420/mcp",
-            "version": "1.1.0"
+            "version": "1.2.0"
         }))));
         // The line itself survives the 40x10 fit (the section is not
         // dropped even when config/connect are). At width 40 the counts

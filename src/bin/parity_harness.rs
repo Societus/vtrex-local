@@ -2043,7 +2043,7 @@ fn compare_tools_list(local_tools: &Value, fixture_tools: &Value, rows: &mut Vec
         .unwrap_or_default();
 
     let names_same = fixture_names == local_names;
-    // v1.1 additive-tools class: the fixture's entries must be the local
+    // v1.2 additive-tools class: the fixture's entries must be the local
     // list's same-order prefix; extra local tools are recorded as a
     // divergence, never a failure. The per-tool field loop below still
     // enforces byte-identity for every upstream entry.

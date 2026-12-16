@@ -1,4 +1,4 @@
-//! Semantic layer (v1.1): deterministic chunker, vector store, embeddings
+//! Semantic layer (v1.2): deterministic chunker, vector store, embeddings
 //! client, chat client, and the resumable build orchestrator.
 //!
 //! Spec basis: rev-4 §7b (the `[model]` endpoint — any OpenAI-compatible
@@ -515,7 +515,7 @@ impl EmbedClient {
 }
 
 // ---------------------------------------------------------------------------
-// Chat client (v1.1 ask mode)
+// Chat client (v1.2 ask mode)
 // ---------------------------------------------------------------------------
 
 /// One chat turn for [`ChatClient::complete`]. `role` is `"system"` or
@@ -1360,7 +1360,7 @@ Tail section.
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    // -- v1.1 ask mode: chat client + ask_vault end-to-end -------------------
+    // -- v1.2 ask mode: chat client + ask_vault end-to-end -------------------
 
     /// Stub for the `[model]` endpoint: `/v1/embeddings` always answers
     /// (fixed 3-dim vector); `/v1/chat/completions` answers with `answer`

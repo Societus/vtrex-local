@@ -84,7 +84,7 @@ pub enum SearchMode {
 }
 
 /// Model endpoint settings (spec §7b). The field ships in v1; semantic
-/// search/ask is gated to v1.1 (rev-4 Q3). `api_key` is optional and
+/// search/ask is gated to v1.2 (rev-4 Q3). `api_key` is optional and
 /// secret: only ever at rest in `config.toml` (mode 0600), never logged
 /// (the manual `Debug` impl below masks it).
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -98,10 +98,10 @@ pub struct ModelEndpoint {
     /// Optional API key. Secret — see module docs; never logged.
     #[serde(default)]
     pub api_key: String,
-    /// Embedding model for v1.1 semantic search. Empty = use `model`.
+    /// Embedding model for v1.2 semantic search. Empty = use `model`.
     #[serde(default)]
     pub embed_model: String,
-    /// Chat model for v1.1 ask mode. Empty = use `model`.
+    /// Chat model for v1.2 ask mode. Empty = use `model`.
     #[serde(default)]
     pub chat_model: String,
     /// Embedding dimensions. 0 = auto-detect from the first response.
@@ -237,7 +237,7 @@ pub struct Config {
     pub families: Vec<String>,
     /// Keyword search mode (fts5 default).
     pub search_mode: SearchMode,
-    /// Model endpoint (v1 field; v1.1 features).
+    /// Model endpoint (v1 field; v1.2 features).
     pub model: ModelEndpoint,
     /// MCP bind/port/token.
     pub mcp: McpConfig,
@@ -608,7 +608,7 @@ mod tests {
 
     #[test]
     fn model_defaults_survive_old_config_files() {
-        // A v1.0 config.toml without the v1.1 fields must deserialize to
+        // A v1.0 config.toml without the v1.2 fields must deserialize to
         // working defaults (batch 32, concurrency 2, dims auto-detect).
         let dir =
             std::env::temp_dir().join(format!("vtrex-config-defaults-{}", std::process::id()));

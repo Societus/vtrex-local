@@ -60,8 +60,8 @@ use crate::{catalog, config, environment, extract, fts, mcp_server, verify};
 const ID_CAP: usize = 50;
 
 /// The informational row that never gates v1 readiness (semantic search
-/// ships in v1.1 — rev-4 Q3).
-const SEMANTIC_CHECK: &str = "semantic (v1.1)";
+/// ships in v1.2 — rev-4 Q3).
+const SEMANTIC_CHECK: &str = "semantic (v1.2)";
 
 /// One readiness row (spec §7a spine).
 #[derive(Clone, serde::Serialize)]
@@ -446,13 +446,13 @@ fn readiness_rows(state: &AppState) -> Vec<ReadinessRow> {
         },
     });
 
-    // 5. Semantic (v1.1) — informational; never gates v1 readiness.
+    // 5. Semantic (v1.2) — informational; never gates v1 readiness.
     let model_configured = !cfg.model.base_url.is_empty() && !cfg.model.model.is_empty();
     let counts = crate::semantic::Store::counts_if_exists(&data_dir);
     let (ready, detail, next_action) = if !model_configured {
         (
             false,
-            "v1.1 feature — no model endpoint configured; keyword search is the v1 default"
+            "v1.2 feature — no model endpoint configured; keyword search is the v1 default"
                 .to_string(),
             None,
         )
@@ -1026,7 +1026,7 @@ pub(crate) mod tests {
                 "verified",
                 "extracted",
                 "keyword index",
-                "semantic (v1.1)",
+                "semantic (v1.2)",
                 "mcp server"
             ]
         );

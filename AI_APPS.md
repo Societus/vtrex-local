@@ -112,7 +112,7 @@ at mode 0600 and never prints it (`vtrex config get` masks it as
 
 **vtrex (`fmv_local`)** — same four tools and field names as the upstream
 T.REX ARMS vault: `search_vault`, `get_publication`, `read_publication`,
-`get_citations`. v1.1 adds two local tools after them: `semantic_search`
+`get_citations`. v1.2 adds two local tools after them: `semantic_search`
 (meaning search over built vectors) and `ask_vault` (grounded answers that
 cite `[pub_id]` and list sources). Both need the operator-configured
 `[model]` endpoint and built vectors (`POST /api/build-embeddings` or TUI
@@ -161,7 +161,7 @@ a cited, grounded answer.
   variants — but never blanket-substitute `l`↔`1` in results ("platoon" has a
   legitimate `l`).
 - **Keyword search needs no model** (SQLite FTS5, porter tokenizer, millisecond
-  queries). v1.1 semantic search and cited answers (`semantic_search`,
+  queries). v1.2 semantic search and cited answers (`semantic_search`,
   `ask_vault`) run on the operator-configured `[model]` endpoint over built
   vectors; ask answers cite `[pub_id]` and list sources.
 - **TOC is heading-based** (no page numbers); the `function` filter is

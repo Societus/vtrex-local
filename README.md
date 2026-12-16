@@ -12,7 +12,7 @@
   <a href="#mcp-tools"><img src="https://img.shields.io/badge/MCP-Compatible-e5a93c?style=for-the-badge&labelColor=0d1117" alt="MCP Compatible" /></a>
   <a href="#what-this-is"><img src="https://img.shields.io/badge/Corpus-6%2C472%20manuals-7aa889?style=for-the-badge&labelColor=0d1117" alt="6,472 manuals" /></a>
   <a href="#quick-start"><img src="https://img.shields.io/badge/macOS%20%7C%20Linux%20%7C%20Windows-8b949e?style=for-the-badge&labelColor=0d1117" alt="Platforms" /></a>
-  <a href="#limits"><img src="https://img.shields.io/badge/keyword%20%2B%20semantic%20%2B%20ask%20%28v1.1%29-e5a93c?style=for-the-badge&labelColor=0d1117" alt="v1.1 scope" /></a>
+  <a href="#limits"><img src="https://img.shields.io/badge/keyword%20%2B%20semantic%20%2B%20ask%20%28v1.2%29-e5a93c?style=for-the-badge&labelColor=0d1117" alt="v1.2 scope" /></a>
 </p>
 
 <p align="center">
@@ -31,12 +31,12 @@
 
 vtrex turns a local copy of the **T.REX ARMS Field Manual Vault** (US military field manuals, doctrinal publications, and technical handbooks) into a fast, offline-first MCP server. One Rust binary. SQLite FTS5 keyword search over the extracted Markdown subset returns matches in milliseconds, each with the publication id, a Vault link, and the passage that matched. Answers quote real text: `read_publication` hands your agent up to ~12,000 characters of Markdown per call, by section heading, by phrase, or from a character offset, so citations stay verifiable.
 
-The four MCP tools and their field names are **identical to the upstream T.REX ARMS vault server**; v1.1 adds two local tools after them (`semantic_search`, `ask_vault`) and leaves the four frozen. That is not a claim but a test: the served input schemas round-trip byte-identical to a recorded upstream capture (`docs/parity/upstream-tools-rev1.json`, enforced in `src/mcp_server.rs`).
+The four MCP tools and their field names are **identical to the upstream T.REX ARMS vault server**; v1.2 adds two local tools after them (`semantic_search`, `ask_vault`) and leaves the four frozen. That is not a claim but a test: the served input schemas round-trip byte-identical to a recorded upstream capture (`docs/parity/upstream-tools-rev1.json`, enforced in `src/mcp_server.rs`).
 
 Three things worth knowing up front:
 
 - The installer does the heavy lifting: it fetches the corpus for you (direct ~787 MB download of the Markdown subset, or it can save the full-collection ~108 GB torrent to your Desktop for your own client), verifies it against the published manifest, extracts, indexes, and starts the daemon.
-- Keyword search needs no model. v1.1 adds semantic search and grounded answers (`semantic_search`, `ask_vault`) on top of a model endpoint you configure yourself; build vectors once with `POST /api/build-embeddings` (TUI key 4). Live-verified 2026-12-15 on a 40-pub ZIM extraction: 13,799 chunks embedded in 18.3 min on a local Ollama endpoint, and every semantic query ranked the expected publication first. Ask mode is live in v1.1; the full-corpus index is a one-time resumable background build (see [Indexing cost](#indexing-cost)).
+- Keyword search needs no model. v1.2 adds semantic search and grounded answers (`semantic_search`, `ask_vault`) on top of a model endpoint you configure yourself; build vectors once with `POST /api/build-embeddings` (TUI key 4). Live-verified 2026-12-15 on a 40-pub ZIM extraction: 13,799 chunks embedded in 18.3 min on a local Ollama endpoint, and every semantic query ranked the expected publication first. Ask mode is live in v1.2; the full-corpus index is a one-time resumable background build (see [Indexing cost](#indexing-cost)).
 - It binds `127.0.0.1` by default and makes no external calls unless you configure a `[model]` endpoint (semantic search and ask call it; keyword search never does). The verify gate quarantines mismatched files; it never deletes anything.
 
 ## Quick Start
@@ -160,7 +160,7 @@ A pre-built index download is planned for a future release: one verified index p
 
 ## MCP tools
 
-The four tools below are field-identical to the upstream vault. v1.1 adds two local tools after them:
+The four tools below are field-identical to the upstream vault. v1.2 adds two local tools after them:
 
 | Tool | What it does | Arguments |
 | :--- | :--- | :--- |
@@ -168,10 +168,10 @@ The four tools below are field-identical to the upstream vault. v1.1 adds two lo
 | `get_publication` | One publication's details: designation, title, edition, status, proponent, purpose, its other editions, its table of contents with page numbers, and links to its Vault page, PDF, and EPUB. | `id` (required) |
 | `read_publication` | Up to ~12,000 characters of a publication as Markdown with headings and tables: a section by heading (`find`), words in the text (`find`), or from a character offset (`start`, including a previous answer's continue offset). | `id` (required), `find`, `start` |
 | `get_citations` | The publications one publication cites (with how often, and whether the Vault holds them), and the Vault's publications that cite it. | `id` (required) |
-| `semantic_search` | Meaning search over the built vectors (v1.1): ranks chunks by similarity and returns each publication's best section with a score. Needs a `[model]` endpoint and built vectors. | `query`, `k` (1-25, default 10) |
-| `ask_vault` | Grounded question answering (v1.1): hybrid retrieval (vectors + keyword index) selects passages, the configured model answers from them only, cites `[pub_id]`, and lists the sources. Needs a `[model]` endpoint and built vectors. | `question`, `k` (1-12, default 6) |
+| `semantic_search` | Meaning search over the built vectors (v1.2): ranks chunks by similarity and returns each publication's best section with a score. Needs a `[model]` endpoint and built vectors. | `query`, `k` (1-25, default 10) |
+| `ask_vault` | Grounded question answering (v1.2): hybrid retrieval (vectors + keyword index) selects passages, the configured model answers from them only, cites `[pub_id]`, and lists the sources. Needs a `[model]` endpoint and built vectors. | `question`, `k` (1-12, default 6) |
 
-Both v1.1 tools need vectors built once (`POST /api/build-embeddings` or TUI key 4). With no `[model]` endpoint configured they return the next step instead of guessing; keyword search never calls out.
+Both v1.2 tools need vectors built once (`POST /api/build-embeddings` or TUI key 4). With no `[model]` endpoint configured they return the next step instead of guessing; keyword search never calls out.
 
 ## Client Configuration
 
@@ -241,13 +241,13 @@ vtrex verify | extract | build-index | install-service
 
 ## Data and privacy
 
-Everything is local: corpus, index, and config live under `~/.local/share/fmv` on your machine. The server binds `127.0.0.1` by default, makes no external calls unless you configure a `[model]` endpoint, and collects nothing. Keyword search needs no model; v1.1 semantic search and ask call only the endpoint you set in `[model]`, and API keys set there are masked in every config read (`GET /api/config` shows a `<redacted>` sentinel that a whole-object `PUT` preserves). A remote bind is the one deliberate exception: it requires `mcp.auth_token`, answers only the hostnames listed in `mcp.allowed_hosts`, and every call carries that token. A family setup shares the one token; rotate it and every client updates at once.
+Everything is local: corpus, index, and config live under `~/.local/share/fmv` on your machine. The server binds `127.0.0.1` by default, makes no external calls unless you configure a `[model]` endpoint, and collects nothing. Keyword search needs no model; v1.2 semantic search and ask call only the endpoint you set in `[model]`, and API keys set there are masked in every config read (`GET /api/config` shows a `<redacted>` sentinel that a whole-object `PUT` preserves). A remote bind is the one deliberate exception: it requires `mcp.auth_token`, answers only the hostnames listed in `mcp.allowed_hosts`, and every call carries that token. A family setup shares the one token; rotate it and every client updates at once.
 
 ## Limits
 
 Honest list, because the gaps are part of the design:
 
-- **Semantic search and ask need your own model endpoint** (v1.1). Keyword search (SQLite FTS5, porter tokenizer) stays the zero-setup default; `semantic_search`/`ask_vault` call only the endpoint you configure under `[model]`, over vectors built once (`POST /api/build-embeddings`, TUI key 4).
+- **Semantic search and ask need your own model endpoint** (v1.2). Keyword search (SQLite FTS5, porter tokenizer) stays the zero-setup default; `semantic_search`/`ask_vault` call only the endpoint you configure under `[model]`, over vectors built once (`POST /api/build-embeddings`, TUI key 4).
 - **The Markdown corpus omits figures**; captions remain and the PDF links stay reachable. Figures are served by the companion ZIM tooling (`fmv_zim`, a separate project on Kiwix-format archives). See `AI_APPS.md` for how an agent delivers and annotates figures.
 - **Glyph artifacts** in the source text (a `1` sometimes renders as `l` and vice versa). Query-side numeric expansion is on the list; results are never blanket-substituted ("platoon" has a legitimate `l`).
 - **Linux `aarch64` binaries are not published** yet (x86_64 only).

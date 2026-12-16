@@ -1,6 +1,6 @@
 [package]
 name = "vtrex"
-version = "1.1.0"
+version = "1.2.0"
 edition = "2021"
 description = "Field Manual Vault — local corpus daemon with an MCP server and CLI/TUI/GUI management surfaces"
 repository = "https://base.societus.club/societus/vtrex-local"

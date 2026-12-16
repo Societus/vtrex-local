@@ -40,7 +40,7 @@
 # Needs: bash, curl or wget, unzip, sha256sum or shasum. No jq, no root.
 #
 # Binary source: --bin FILE, VTREX_BIN_URL, else the GitHub release
-# pattern for v1.1.0. Until that release is published the download fails
+# pattern for v1.2.0. Until that release is published the download fails
 # with a clear message — this script never invents a URL it has not seen.
 set -u
 
@@ -56,7 +56,7 @@ TORRENT_SHA256="e3bd94f1e1d2f0ba40007718fdb52a863379f8333f74a2007c7caaf381204bb9
 # ZIM (Kiwix) torrent, same page — mentioned for completeness, never downloaded here.
 ZIM_TORRENT_URL="$VAULT_BASE/field-manual-vault_eng_$VAULT_VERSION.zim.torrent"
 
-RELEASE_BASE="https://github.com/Societus/vtrex-local/releases/download/v1.1.0"
+RELEASE_BASE="https://github.com/Societus/vtrex-local/releases/download/v1.2.0"
 CORPUS_HOME="${VTREX_CORPUS_HOME:-$HOME/trex-vault}"
 BIN_DIR="${VTREX_BIN_DIR:-$HOME/.local/bin}"
 DATA_DIR="$HOME/.local/share/fmv"

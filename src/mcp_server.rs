@@ -131,13 +131,13 @@ fn bool_hint(map: &serde_json::Map<String, serde_json::Value>, key: &str) -> Opt
     map.get(key).and_then(serde_json::Value::as_bool)
 }
 
-/// The v1.1 additive tools — our own schemas, appended after the four
+/// The v1.2 additive tools — our own schemas, appended after the four
 /// frozen upstream entries (parity divergence class: additive tools).
 fn vtrex_tools() -> Vec<Tool> {
     vec![
         tool_from_fixture(&serde_json::json!({
             "name": "semantic_search",
-            "description": "Meaning search over the Vault's chunk vectors (v1.1). Embeds the query via the configured [model] endpoint, ranks chunks by cosine similarity, and returns the best section per publication with a similarity score. Requires built vectors: run POST /api/build-embeddings (or TUI key 4) once after indexing.",
+            "description": "Meaning search over the Vault's chunk vectors (v1.2). Embeds the query via the configured [model] endpoint, ranks chunks by cosine similarity, and returns the best section per publication with a similarity score. Requires built vectors: run POST /api/build-embeddings (or TUI key 4) once after indexing.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -149,7 +149,7 @@ fn vtrex_tools() -> Vec<Tool> {
         })),
         tool_from_fixture(&serde_json::json!({
             "name": "ask_vault",
-            "description": "Question answering grounded in Vault passages (v1.1). Hybrid retrieval (semantic vectors + keyword index) selects passages; the configured [model] endpoint answers from those passages only, cites each source as [pub_id], and the reply lists the sources. Requires built vectors: run POST /api/build-embeddings (or TUI key 4) once after indexing.",
+            "description": "Question answering grounded in Vault passages (v1.2). Hybrid retrieval (semantic vectors + keyword index) selects passages; the configured [model] endpoint answers from those passages only, cites each source as [pub_id], and the reply lists the sources. Requires built vectors: run POST /api/build-embeddings (or TUI key 4) once after indexing.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -163,7 +163,7 @@ fn vtrex_tools() -> Vec<Tool> {
 }
 
 /// Everything `tools/list` serves: the four upstream-identical tools first
-/// (parity), then the additive v1.1 tools.
+/// (parity), then the additive v1.2 tools.
 fn all_tools() -> Vec<Tool> {
     let mut tools = fixture_tools();
     tools.extend(vtrex_tools());
