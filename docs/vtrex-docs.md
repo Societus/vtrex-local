@@ -32,7 +32,7 @@ The Quickstart is the short path; this section is the long one. What the daemon 
 
 vtrex turns the T.REX ARMS Field Manual Vault into a local corpus your AI assistant can search. The vault is a 108 GB torrent of military field manuals; vtrex indexes the Markdown subset, verifies every file against the torrent's own checksum manifest, and serves the result over MCP to whatever client you point at it. It downloads nothing, converts nothing, and keeps every byte of corpus data on your disk. (One daemon, one config file, one folder of Markdown: the failure modes are few, and the fix for most of them is "run verify again.")
 
-The four upstream tools cross the wire: `search_vault`, `get_publication`, `read_publication`, and `get_citations`, with the same field names the upstream vault uses, and v1.1 adds two local tools after them: `semantic_search` and `ask_vault`. The daemon runs under systemd, restarts on failure, and the control API plus docs stay reachable over tailnet when you want them off-box. (Headless is not a degraded mode here; it is the default mode. The GUI is a guest.)
+The four upstream tools cross the wire: `search_vault`, `get_publication`, `read_publication`, and `get_citations`, with the same field names the upstream vault uses, and v1.1 adds two local tools after them: `semantic_search` and `ask_vault`. The daemon runs under systemd, restarts on failure, and the control API plus docs stay reachable over tailnet when you want them off-box: a remote bind lists its hostnames in `mcp.allowed_hosts` and requires `mcp.auth_token`, and the daemon refuses to start on a non-loopback bind without the token. (Headless is not a degraded mode here; it is the default mode. The GUI is a guest.)
 
 ### Installing
 
@@ -60,7 +60,7 @@ The keyword index is SQLite FTS5 with a porter tokenizer: millisecond queries ac
 
 ### Connecting your AI
 
-The daemon speaks MCP over stateless streamable-HTTP at POST /mcp, with the same four tools the upstream vault exposes plus two v1.1 additions (`semantic_search`, `ask_vault`), and the default address is the one your client wants on day one (a tailnet bind changes the host, not the shape):
+The daemon speaks MCP over stateless streamable-HTTP at POST /mcp, with the same four tools the upstream vault exposes plus two v1.1 additions (`semantic_search`, `ask_vault`), and the default address is the one your client wants on day one (a tailnet bind changes the host, not the shape: the host goes into `mcp.allowed_hosts` and the token rides the Authorization header):
 
 ```
 http://127.0.0.1:8420/mcp
@@ -72,7 +72,7 @@ Any MCP client that speaks streamable-HTTP takes that URL. For Hermes, the one-l
 hermes config set mcp_servers.fmv_local.url http://127.0.0.1:8420/mcp
 ```
 
-Claude, ChatGPT developer mode, and Grok all accept MCP server configuration; paste the same URL into whichever one you use. (Bearer tokens are implemented and off by default, per the day-one posture: loopback or tailnet bind, never WAN without TLS. If your threat model later grows a second machine, a token is a config.toml line away.)
+Claude, ChatGPT developer mode, and Grok all accept MCP server configuration; paste the same URL into whichever one you use. (Bearer enforcement is live: with `mcp.auth_token` set, every `/mcp` and `/api/*` call needs `Authorization: Bearer <token>`, and a non-loopback bind refuses to start without it. Loopback keeps the no-auth shape, `/healthz` stays open in every configuration, and WAN exposure still wants TLS in front.)
 
 ### Searching and asking
 

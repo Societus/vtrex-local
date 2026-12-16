@@ -8,8 +8,11 @@
 > figures — the same workflow Hermes uses.
 
 You have (or can be pointed at) two local MCP servers. Both speak MCP over
-stateless streamable HTTP — no session IDs, no auth by default (they bind
-loopback or tailnet; a bearer token is one config line away if you need one).
+stateless streamable HTTP. No session IDs. A loopback bind needs no auth;
+any non-loopback bind requires the token (`mcp.auth_token`): the daemon
+refuses to start on a non-loopback bind without one, and every `/mcp` and
+`/api/*` call then carries `Authorization: Bearer <token>` (`/healthz`
+stays open).
 
 | Server | Key | What it serves | Default URL |
 |---|---|---|---|
@@ -44,6 +47,66 @@ hermes config set mcp_servers.fmv_local.url http://127.0.0.1:8420/mcp
 
 **Generic / Cursor / OpenCode / anything else** — the URL is the whole
 configuration.
+
+### Remote endpoint (daemon on another machine)
+
+When the daemon binds a non-loopback address, the base URL points at the
+daemon host and the calls carry headers. Apps that accept per-server
+headers take the remote form directly:
+
+```json
+{ "mcpServers": { "fmv_local": { "type": "http", "url": "http://DAEMON-HOST:8420/mcp",
+  "headers": { "Authorization": "Bearer THE-PASSWORD" } } } }
+```
+
+The daemon machine needs `mcp.allowed_hosts` (config.toml) to list the
+Host your client sends, or the listener answers 403. Bare hostnames are
+fine; ports are ignored when matching. A non-loopback bind requires the
+token: the daemon refuses to start without one.
+
+**Claude Code** can send the Host header itself, so the allowlist can
+stay loopback (the listener accepts `localhost`, `127.0.0.1`, `::1`
+with any port; the host part is what matters):
+
+```bash
+claude mcp add --transport http fmv_local http://DAEMON-HOST:8420/mcp \
+  --header "Host: localhost:8420" \
+  --header "Authorization: Bearer ***"
+```
+
+Clients that cannot override Host (Docker-network setups, observed with
+Open WebUI) need a small reverse proxy with a Host rewrite on the daemon
+machine; nginx and caddy both work, and the caddy snippet in the README
+is the canonical form.
+
+Debugging note: some clients surface the 403 Host rejection as a generic
+"Needs authentication" error. If auth seems to fail while no token is
+configured, suspect the Host header first. And keep the framing straight:
+the Host relabel is not access control; the token is.
+
+### Family recipe: one shared password
+
+For household use, one password covers everyone.
+
+1. Generate a password: `openssl rand -base64 24` (or any strong
+   generator).
+2. Set it on the daemon machine: `vtrex config set mcp.auth_token
+   "THE-PASSWORD"`. This is the family password; the same value is what
+   every family client sends as the Authorization bearer header.
+3. List the names family devices will use in `mcp.allowed_hosts`
+   (config.toml; bare hostnames are fine, ports are ignored when
+   matching).
+4. Set the bind to `0.0.0.0` or the LAN IP (`vtrex config set mcp.bind
+   "0.0.0.0"`). The daemon refuses to start on a non-loopback bind
+   without a token, so the config cannot silently go wrong.
+5. Family clients add the header `Authorization: Bearer THE-PASSWORD`
+   in their normal header field.
+
+Trust note: anyone with the password can read the vault and run control
+actions. Treat it as a household secret and rotate it by re-running the
+config set command. The daemon stores the token in its own config file
+at mode 0600 and never prints it (`vtrex config get` masks it as
+`<set>`).
 
 ## Tools
 

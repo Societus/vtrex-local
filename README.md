@@ -88,9 +88,42 @@ curl -s http://127.0.0.1:8420/healthz # corpus size, tool count, version
 
 The MCP endpoint is `http://127.0.0.1:8420/mcp` (stateless streamable-HTTP, no session ids). See [Client Configuration](#client-configuration) below, or the daemon's own `GET /api/connect` for current per-client snippets. The human Quickstart renders at `http://127.0.0.1:8420/docs`.
 
-### Run the daemon on a second machine (interim)
+### Run the daemon on a second machine
 
-The MCP listener accepts loopback Host headers only (a DNS-rebinding protection), so a remote agent cannot point straight at the daemon yet. Until a release ships the remote-bind option, put a one-line reverse proxy on the daemon machine and keep vtrex on 127.0.0.1. With caddy:
+A remote bind is supported, and the token is required for it. Three settings on the daemon machine, then your agent points across the network.
+
+First, the Host your agent will send goes into `mcp.allowed_hosts` (edit `~/.local/share/fmv/config.toml`; this key is config-file only):
+
+```toml
+[mcp]
+allowed_hosts = ["daemon.tailnet.ts.net:8420"]
+```
+
+Entries are exact hostnames or `host:port` pairs. A bare hostname matches any port. The loopback trio (`localhost`, `127.0.0.1`, `::1`) is always allowed and config can never remove it (the DNS-rebinding fix stays armed).
+
+Second, the token (required for any non-loopback bind; the daemon refuses to start without one and names this exact command):
+
+```bash
+vtrex config set mcp.auth_token "a-long-random-string"
+```
+
+Third, run the daemon under the systemd unit the .deb ships (`/usr/lib/systemd/system/vtrex.service`) or a supervisor, and enable it once on the daemon machine:
+
+```bash
+systemctl enable --now vtrex
+```
+
+Point your agent at `http://daemon-host:8420/mcp` with the header `Authorization: Bearer *** Every `/mcp` and `/api/*` call needs it; `/healthz` stays open. To stop a manually-run daemon: `vtrex stop` (Linux/macOS). To set the bind: `vtrex config set mcp.bind "0.0.0.0"` or the machine's LAN IP.
+
+**Claude Code, zero extra infrastructure.** Claude Code can send the Host header itself, so the allowlist can stay loopback. The host part is what matters; the listener accepts `localhost`, `127.0.0.1`, and `::1` with any port:
+
+```bash
+claude mcp add --transport http fmv_local http://daemon-host:8420/mcp \
+  --header "Host: localhost:8420" \
+  --header "Authorization: Bearer ***"
+```
+
+**Clients that cannot override the Host header** (Docker-network setups, observed with Open WebUI): put a small reverse proxy with a Host rewrite on the daemon machine. Caddy, the canonical form:
 
 ```
 10.0.0.45:8420 {
@@ -100,7 +133,13 @@ The MCP listener accepts loopback Host headers only (a DNS-rebinding protection)
 }
 ```
 
-Your agent then points at `http://10.0.0.45:8420/mcp`. Clients that can set headers need no proxy at all: Claude Code accepts `--header "Host: localhost:8420"` when you register the server, and the listener is satisfied. One debugging trap: some clients surface the 403 Host rejection as a generic "Needs authentication" error. If authentication fails with no token configured, suspect the Host header. Keep the raw port closed to other machines and do not skip the proxy: the control API has no authentication yet, and only the proxy form keeps the Host check intact. Plain `tailscale serve` does not work here (it forwards a Host header the listener rejects).
+nginx is equivalent (`proxy_set_header Host 127.0.0.1:8420;`). Plain `tailscale serve` still does not work (it forwards a Host header the allowlist rejects). The proxy needs no TLS when it sits on a tailnet or private LAN; front it with TLS before any WAN exposure.
+
+**One debugging gotcha.** Some clients show the 403 Host rejection as a generic "Needs authentication" error. If auth seems to fail while no token is configured, suspect the Host header first.
+
+**The honest framing.** The Host relabel is not access control. The token is, and the daemon makes it impossible to skip: no token, no non-loopback bind.
+
+**Family use (shared password).** Generate one strong password (`openssl rand -base64 24`). Set it once with `vtrex config set mcp.auth_token "THE-PASSWORD"`, list the family hostnames in `allowed_hosts`, and set the bind to `0.0.0.0` or the LAN IP. Every family client sends the same header, `Authorization: Bearer THE-PASSWORD`. Anyone with the password can read the vault and run control actions. Treat it as a household secret, and rotate by re-running the config set command. The daemon stores the token in its config file at mode 0600 and never prints it. The full agent-oriented recipe is in [AI_APPS.md](AI_APPS.md).
 
 ## Indexing cost
 
