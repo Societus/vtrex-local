@@ -14,10 +14,11 @@
 #     Linux box. Packaging scripts are not crate dependencies (card
 #     constraint 2 — the §2 allowlist is untouched).
 #
-# The package layout (card step 1):
-#   /usr/bin/vtrex                      the binary, mode 0755
-#   /lib/systemd/system/vtrex.service   ExecStart=/usr/bin/vtrex serve,
-#                                       Restart=on-failure, WantedBy=multi-user.target
+# The package layout (card step 1; remote-bind card step 6 moved the unit
+# to the deb-convention /usr/lib path):
+#   /usr/bin/vtrex                          the binary, mode 0755
+#   /usr/lib/systemd/system/vtrex.service   ExecStart=/usr/bin/vtrex serve,
+#                                           Restart=on-failure, WantedBy=multi-user.target
 #   postinst  detect-then-ask for the management surface; under
 #             DEBIAN_FRONTEND=noninteractive it MUST default management=tui
 #             and log it — never hang on a prompt in an automated context.
@@ -148,7 +149,7 @@ trap 'rm -rf "$TMP"' EXIT INT TERM
 
 DATA="$TMP/data"
 CTL="$TMP/ctl"
-mkdir -p "$DATA/usr/bin" "$DATA/lib/systemd/system" "$CTL/DEBIAN" ||
+mkdir -p "$DATA/usr/bin" "$DATA/usr/lib/systemd/system" "$CTL/DEBIAN" ||
     die "staging mkdir failed"
 
 # --- payload ---------------------------------------------------------------
@@ -156,9 +157,9 @@ cp "$BINARY" "$DATA/usr/bin/vtrex" || die "copy binary failed"
 chmod 0755 "$DATA/usr/bin/vtrex" || die "chmod binary failed"
 
 [ -f "$REPO/packaging/vtrex.service" ] || die "missing packaging/vtrex.service"
-cp "$REPO/packaging/vtrex.service" "$DATA/lib/systemd/system/vtrex.service" ||
+cp "$REPO/packaging/vtrex.service" "$DATA/usr/lib/systemd/system/vtrex.service" ||
     die "copy unit failed"
-chmod 0644 "$DATA/lib/systemd/system/vtrex.service" || die "chmod unit failed"
+chmod 0644 "$DATA/usr/lib/systemd/system/vtrex.service" || die "chmod unit failed"
 
 # --- control metadata ------------------------------------------------------
 {
@@ -296,7 +297,7 @@ elif command -v systemctl >/dev/null 2>&1; then
         log "WARNING: offline systemctl enable failed — run: systemctl enable --now vtrex.service"
     fi
 else
-    log "systemctl not present — unit installed at /lib/systemd/system/vtrex.service; enable it on a systemd system"
+    log "systemctl not present — unit installed at /usr/lib/systemd/system/vtrex.service; enable it on a systemd system"
 fi
 
 exit 0
@@ -331,7 +332,7 @@ chmod 0755 "$CTL/DEBIAN/postrm" || die "chmod postrm failed"
 
 # --- archives ---------------------------------------------------------------
 # Tar members must carry root:root ownership (install hygiene: files under
-# /usr/bin and /lib/systemd must not be owned by whoever built the package;
+# /usr/bin and /usr/lib/systemd must not be owned by whoever built the package;
 # dpkg preserves archive ownership). GNU tar supports --owner/--group;
 # busybox tar does not need them — CI runs as root, so members default to
 # root-owned there. Detect the capability, never assume.
