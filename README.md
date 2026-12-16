@@ -205,6 +205,8 @@ The URL is the whole configuration. Use it wherever your build accepts a streama
 
 The control API is plain HTTP on the same port: `GET /healthz`, `GET /api/status` (progress: `action.phase`/`done`/`total`/`message`), `POST /api/verify`, `POST /api/extract`, `POST /api/build-index`, `POST /api/build-embeddings` (202, or 409 while one action runs), `GET/PUT /api/config` (secrets masked), `GET /api/connect`, `GET /docs`.
 
+Running the daemon on another box? The same snippets work with the daemon's host in the URL, plus the Authorization bearer header when a token is set. See [Run the daemon on a second machine](#run-the-daemon-on-a-second-machine).
+
 </details>
 
 ## CLI reference
@@ -218,6 +220,8 @@ vtrex tui             terminal management surface: browse, run the
 vtrex gui             egui window (cargo build --release --features gui)
 vtrex status          readiness, read straight from GET /api/status
 vtrex config get/set  settings round-trip; secrets never echoed
+vtrex stop            stop a manually-run daemon (reads the pid file;
+                      Linux/macOS)
 
 vtrex verify | extract | build-index | install-service
                       placeholders for now ("not implemented"); those
@@ -237,7 +241,7 @@ vtrex verify | extract | build-index | install-service
 
 ## Data and privacy
 
-Everything is local: corpus, index, and config live under `~/.local/share/fmv` on your machine. The server binds `127.0.0.1` by default, makes no external calls unless you configure a `[model]` endpoint, and collects nothing. Keyword search needs no model; v1.1 semantic search and ask call only the endpoint you set in `[model]`, and API keys set there are masked in every config read (`GET /api/config` shows a `<redacted>` sentinel that a whole-object `PUT` preserves).
+Everything is local: corpus, index, and config live under `~/.local/share/fmv` on your machine. The server binds `127.0.0.1` by default, makes no external calls unless you configure a `[model]` endpoint, and collects nothing. Keyword search needs no model; v1.1 semantic search and ask call only the endpoint you set in `[model]`, and API keys set there are masked in every config read (`GET /api/config` shows a `<redacted>` sentinel that a whole-object `PUT` preserves). A remote bind is the one deliberate exception: it requires `mcp.auth_token`, answers only the hostnames listed in `mcp.allowed_hosts`, and every call carries that token. A family setup shares the one token; rotate it and every client updates at once.
 
 ## Limits
 
