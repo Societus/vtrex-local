@@ -71,7 +71,7 @@ with any port; the host part is what matters):
 ```bash
 claude mcp add --transport http fmv_local http://DAEMON-HOST:8420/mcp \
   --header "Host: localhost:8420" \
-  --header "Authorization: Bearer ***"
+  --header "Authorization: Bearer THE-PASSWORD"
 ```
 
 Clients that cannot override Host (Docker-network setups, observed with

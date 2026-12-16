@@ -113,14 +113,14 @@ Third, run the daemon under the systemd unit the .deb ships (`/usr/lib/systemd/s
 systemctl enable --now vtrex
 ```
 
-Point your agent at `http://daemon-host:8420/mcp` with the header `Authorization: Bearer *** Every `/mcp` and `/api/*` call needs it; `/healthz` stays open. To stop a manually-run daemon: `vtrex stop` (Linux/macOS). To set the bind: `vtrex config set mcp.bind "0.0.0.0"` or the machine's LAN IP.
+Point your agent at `http://daemon-host:8420/mcp` with the header `Authorization: Bearer THE-PASSWORD`. Every `/mcp` and `/api/*` call needs it; `/healthz` stays open. To stop a manually-run daemon: `vtrex stop` (Linux/macOS). To set the bind: `vtrex config set mcp.bind "0.0.0.0"` or the machine's LAN IP.
 
 **Claude Code, zero extra infrastructure.** Claude Code can send the Host header itself, so the allowlist can stay loopback. The host part is what matters; the listener accepts `localhost`, `127.0.0.1`, and `::1` with any port:
 
 ```bash
 claude mcp add --transport http fmv_local http://daemon-host:8420/mcp \
   --header "Host: localhost:8420" \
-  --header "Authorization: Bearer ***"
+  --header "Authorization: Bearer THE-PASSWORD"
 ```
 
 **Clients that cannot override the Host header** (Docker-network setups, observed with Open WebUI): put a small reverse proxy with a Host rewrite on the daemon machine. Caddy, the canonical form:
