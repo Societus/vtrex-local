@@ -88,6 +88,20 @@ curl -s http://127.0.0.1:8420/healthz # corpus size, tool count, version
 
 The MCP endpoint is `http://127.0.0.1:8420/mcp` (stateless streamable-HTTP, no session ids). See [Client Configuration](#client-configuration) below, or the daemon's own `GET /api/connect` for current per-client snippets. The human Quickstart renders at `http://127.0.0.1:8420/docs`.
 
+### Run the daemon on a second machine (interim)
+
+The MCP listener accepts loopback Host headers only (a DNS-rebinding protection), so a remote agent cannot point straight at the daemon yet. Until a release ships the remote-bind option, put a one-line reverse proxy on the daemon machine and keep vtrex on 127.0.0.1. With caddy:
+
+```
+10.0.0.45:8420 {
+    reverse_proxy 127.0.0.1:8420 {
+        header_up Host 127.0.0.1:8420
+    }
+}
+```
+
+Your agent then points at `http://10.0.0.45:8420/mcp`. Clients that can set headers need no proxy at all: Claude Code accepts `--header "Host: localhost:8420"` when you register the server, and the listener is satisfied. One debugging trap: some clients surface the 403 Host rejection as a generic "Needs authentication" error. If authentication fails with no token configured, suspect the Host header. Keep the raw port closed to other machines and do not skip the proxy: the control API has no authentication yet, and only the proxy form keeps the Host check intact. Plain `tailscale serve` does not work here (it forwards a Host header the listener rejects).
+
 ## Indexing cost
 
 Semantic search and ask need a vector index: one pass over the corpus, which at this writing (2026-11 ZIM) is 6,471 publications, 2.1 GB of Markdown, 2,117,379 chunks. It is a one-time background build. It resumes where it stops, and after it lands, index updates embed only the new chunks. Keyword search works with no index at all, and the tools answer from whatever slice is already embedded, so you can index one family first and grow from there.
